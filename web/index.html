@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GrowingPEFT 对话</title>
+  <title>GrowingPEFT Chat</title>
   <style>
     :root {
       color-scheme: light;
@@ -83,30 +83,30 @@
   <main>
     <header>
       <div>
-        <h1>GrowingPEFT 本地对话</h1>
-        <div class="subtle">语音识别在本机运行；按住麦克风说话，松开发送。</div>
+        <h1>GrowingPEFT Local Chat</h1>
+        <div class="subtle">Speech recognition runs locally. Hold the microphone button to speak, then release to send.</div>
       </div>
-      <label class="options"><input id="auto-speak" type="checkbox" checked> 自动朗读回复</label>
+      <label class="options"><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
     </header>
 
-    <section class="toolbar" aria-label="模型控制">
+    <section class="toolbar" aria-label="Model controls">
       <select id="model">
         <option value="tact">TACTutor</option>
         <option value="qwen">Qwen3.5-4B</option>
       </select>
-      <button id="start" class="primary">启动模型</button>
-      <button id="stop" class="danger" disabled>停止模型</button>
-      <span id="status" role="status">模型未启动</span>
+      <button id="start" class="primary">Start Model</button>
+      <button id="stop" class="danger" disabled>Stop Model</button>
+      <span id="status" role="status">Model is stopped</span>
     </section>
 
-    <section id="chat" aria-live="polite" aria-label="对话记录">
-      <div class="subtle">启动模型后即可输入文字，或按住下方麦克风说话。</div>
+    <section id="chat" aria-live="polite" aria-label="Conversation">
+      <div class="subtle">Start the model to chat by typing or holding the microphone button.</div>
     </section>
 
-    <section class="composer" aria-label="发送消息">
-      <textarea id="message" rows="2" placeholder="输入消息；Enter 发送，Shift+Enter 换行" disabled></textarea>
-      <button id="send" class="primary" disabled>发送</button>
-      <button id="mic" disabled>按住说话</button>
+    <section class="composer" aria-label="Message composer">
+      <textarea id="message" rows="2" placeholder="Type a message; Enter to send, Shift+Enter for a new line" disabled></textarea>
+      <button id="send" class="primary" disabled>Send</button>
+      <button id="mic" disabled>Hold to Speak</button>
     </section>
   </main>
 
@@ -140,7 +140,7 @@
     async function request(url, options = {}) {
       const response = await fetch(url, options);
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || `请求失败 (${response.status})`);
+      if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
       return data;
     }
 
@@ -164,7 +164,7 @@
       if (role === "assistant") {
         const speakButton = document.createElement("button");
         speakButton.className = "speak";
-        speakButton.textContent = "🔊 朗读";
+        speakButton.textContent = "🔊 Read Aloud";
         speakButton.addEventListener("click", () => speak(text));
         bubble.append(speakButton);
       }
@@ -174,7 +174,7 @@
 
     function speak(text) {
       if (!("speechSynthesis" in window)) {
-        statusText.textContent = "当前浏览器不支持语音朗读";
+        statusText.textContent = "Speech synthesis is not supported by this browser.";
         return;
       }
       window.speechSynthesis.cancel();
@@ -247,7 +247,7 @@
       history.push({ role: "user", content });
       addMessage("user", content);
       input.value = "";
-      setBusy(true, "模型正在回复…");
+      setBusy(true, "The model is replying…");
       try {
         const data = await request("/api/chat", {
           method: "POST",
@@ -257,9 +257,9 @@
         history.push({ role: "assistant", content: data.reply });
         addMessage("assistant", data.reply);
         if (autoSpeak.checked && data.reply) speak(data.reply);
-        statusText.textContent = "模型运行中";
+        statusText.textContent = "Model is running";
       } catch (error) {
-        statusText.textContent = `对话失败：${error.message}`;
+        statusText.textContent = `Chat failed: ${error.message}`;
       } finally {
         setBusy(false);
       }
@@ -275,7 +275,7 @@
 
     startButton.addEventListener("click", async () => {
       modelLoaded = false;
-      setBusy(true, "正在加载模型…首次启动可能需要下载模型文件");
+      setBusy(true, "Loading model… The first launch may need to download model files.");
       try {
         await request("/api/model/start", {
           method: "POST",
@@ -283,23 +283,23 @@
           body: JSON.stringify({ model_key: modelSelect.value })
         });
         modelLoaded = true;
-        statusText.textContent = "模型运行中";
+        statusText.textContent = "Model is running";
       } catch (error) {
-        statusText.textContent = `启动失败：${error.message}`;
+        statusText.textContent = `Start failed: ${error.message}`;
       } finally {
         setBusy(false);
       }
     });
 
     stopButton.addEventListener("click", async () => {
-      setBusy(true, "正在停止模型…");
+      setBusy(true, "Stopping model…");
       try {
         await request("/api/model/stop", { method: "POST" });
         modelLoaded = false;
-        statusText.textContent = "模型已停止";
+        statusText.textContent = "Model stopped";
         window.speechSynthesis?.cancel();
       } catch (error) {
-        statusText.textContent = `停止失败：${error.message}`;
+        statusText.textContent = `Stop failed: ${error.message}`;
       } finally {
         setBusy(false);
       }
@@ -329,11 +329,11 @@
         recorder.addEventListener("stop", finishRecording, { once: true });
         recorder.start();
         micButton.classList.add("recording");
-        micButton.textContent = "松开发送";
-        statusText.textContent = "正在录音…松开按钮结束并识别";
+        micButton.textContent = "Release to Send";
+        statusText.textContent = "Recording… Release to transcribe and send.";
       } catch (error) {
         holdActive = false;
-        statusText.textContent = `无法访问麦克风：${error.message}`;
+        statusText.textContent = `Cannot access the microphone: ${error.message}`;
         if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
         microphoneStream = null;
         recorder = null;
@@ -349,15 +349,15 @@
       const activeRecorder = recorder;
       recorder = null;
       micButton.classList.remove("recording");
-      micButton.textContent = "按住说话";
+      micButton.textContent = "Hold to Speak";
       if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
       microphoneStream = null;
       if (!audioChunks.length) {
-        statusText.textContent = "没有录到音频";
+        statusText.textContent = "No audio was recorded.";
         return;
       }
 
-      setBusy(true, "正在本地识别语音…首次识别会下载语音模型");
+      setBusy(true, "Transcribing locally… The first use may download the speech model.");
       try {
         const recording = new Blob(audioChunks, { type: activeRecorder.mimeType || "audio/webm" });
         const blob = await convertRecording(recording);
@@ -365,13 +365,13 @@
         formData.append("audio", blob, "speech.wav");
         const data = await request("/api/transcribe", { method: "POST", body: formData });
         if (!data.text) {
-          statusText.textContent = "没有识别出文字，请再试一次";
+          statusText.textContent = "No speech was recognized. Please try again.";
           return;
         }
         setBusy(false);
         await sendText(data.text);
       } catch (error) {
-        statusText.textContent = `语音识别失败：${error.message}`;
+        statusText.textContent = `Speech recognition failed: ${error.message}`;
       } finally {
         setBusy(false);
       }
@@ -390,10 +390,10 @@
     request("/api/status").then(data => {
       modelLoaded = data.loaded;
       if (data.model_key) modelSelect.value = data.model_key;
-      statusText.textContent = modelLoaded ? "模型运行中" : "模型未启动";
+      statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
       updateControls();
     }).catch(error => {
-      statusText.textContent = `无法连接服务：${error.message}`;
+      statusText.textContent = `Cannot connect to the server: ${error.message}`;
     });
   </script>
 </body>

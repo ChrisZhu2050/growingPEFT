@@ -47,7 +47,7 @@ class ModelRuntime:
 
     def start(self, model_key):
         if model_key not in MODELS:
-            raise HTTPException(status_code=400, detail="未知的模型名称")
+            raise HTTPException(status_code=400, detail="Unknown model name.")
 
         with self._lock:
             if self._model is not None and self._model_key == model_key:
@@ -87,9 +87,9 @@ class ModelRuntime:
     def generate(self, history):
         with self._lock:
             if self._model is None or self._tokenizer is None:
-                raise HTTPException(status_code=409, detail="请先启动模型")
+                raise HTTPException(status_code=409, detail="Start the model first.")
             if not history or history[-1].role != "user":
-                raise HTTPException(status_code=400, detail="请先发送一条用户消息")
+                raise HTTPException(status_code=400, detail="Send a user message first.")
 
             messages = [{
                 "role": "system",
@@ -139,7 +139,7 @@ class OfflineSpeechRecognizer:
                 ):
                     raise HTTPException(
                         status_code=400,
-                        detail="音频格式无效；请刷新页面后重试",
+                        detail="Invalid audio format. Refresh the page and try again.",
                     )
                 samples = np.frombuffer(
                     audio_file.readframes(audio_file.getnframes()),
@@ -186,7 +186,7 @@ def transcribe(audio: UploadFile = File(...)):
             temp_path = temp_file.name
             shutil.copyfileobj(audio.file, temp_file)
         if os.path.getsize(temp_path) == 0:
-            raise HTTPException(status_code=400, detail="没有录到音频")
+            raise HTTPException(status_code=400, detail="No audio was recorded.")
         return {"text": speech_recognizer.transcribe(temp_path)}
     finally:
         audio.file.close()

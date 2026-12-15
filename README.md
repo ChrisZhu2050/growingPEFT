@@ -1,18 +1,18 @@
 # growingPEFT
 
-## 本地语音对话 UI
+## Local Voice Chat UI
 
-UI 使用本地网页，模型不会在启动网页时自动加载。启动服务后，在页面点击“启动模型”即可加载；停止按钮会释放模型资源。
+The UI runs as a local web page. The model is not loaded when the web server starts. Click **Start Model** in the page to load it; **Stop Model** releases the model resources.
 
 ```powershell
-# 先确保已安装与你的 CUDA 配置匹配的 PyTorch
+# Make sure PyTorch is installed for your CUDA configuration.
 pip install transformers accelerate
 pip install -r requirements-ui.txt
 python web_app.py
 ```
 
-打开 http://127.0.0.1:7860 。第一次启动所选 LLM 或第一次语音识别时，需要联网下载相应模型文件；下载完成后，语音识别在本地 CPU 上运行，使用 Transformers 的 Whisper `base` 模型。
+Open http://127.0.0.1:7860. The first launch of an LLM or the first speech transcription requires an internet connection to download the model files. After the download, speech recognition runs locally on the CPU using the Transformers Whisper `base` model.
 
-按住“按住说话”并对着麦克风讲话，松开后会自动识别并发送。浏览器需要允许麦克风权限。模型回复默认由浏览器语音合成自动朗读，也可以点击单条回复的“朗读”按钮；可在 Windows 安装中文语音以获得中文朗读声音。
+Hold **Hold to Speak** and speak into the microphone. Release the button to transcribe and send your message. The browser must have permission to access the microphone. Replies are read aloud automatically by the browser by default; you can also click **Read Aloud** on an individual reply. Install a Chinese voice in Windows for Chinese speech output.
 
-语音识别与语音朗读在本机执行；网页服务仅监听 `127.0.0.1`。
+Speech recognition and speech output run locally. The web server listens only on `127.0.0.1`.
