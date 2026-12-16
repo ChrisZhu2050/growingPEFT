@@ -124,7 +124,10 @@
     let modelLoaded = false;
     let busy = false;
     let holdActive = false;
-    let recorder = null;
+    let audioContext = null;
+    let audioSource = null;
+    let audioProcessor = null;
+    let audioGain = null;
     let microphoneStream = null;
     let audioChunks = [];
 
@@ -214,31 +217,44 @@
       return new Blob([buffer], { type: "audio/wav" });
     }
 
-    async function convertRecording(blob) {
-      const context = new AudioContext();
-      try {
-        const decoded = await context.decodeAudioData(await blob.arrayBuffer());
-        const mono = new Float32Array(decoded.length);
-        for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
-          const samples = decoded.getChannelData(channel);
-          for (let index = 0; index < samples.length; index++) {
-            mono[index] += samples[index] / decoded.numberOfChannels;
-          }
-        }
-        const targetRate = 16000;
-        const outputLength = Math.floor(mono.length * targetRate / decoded.sampleRate);
-        const resampled = new Float32Array(outputLength);
-        for (let index = 0; index < outputLength; index++) {
-          const sourceIndex = index * decoded.sampleRate / targetRate;
-          const lower = Math.floor(sourceIndex);
-          const upper = Math.min(lower + 1, mono.length - 1);
-          const fraction = sourceIndex - lower;
-          resampled[index] = mono[lower] * (1 - fraction) + mono[upper] * fraction;
-        }
-        return toWav(resampled, targetRate);
-      } finally {
-        await context.close();
+    function clearAudioCapture() {
+      if (audioProcessor) {
+        audioProcessor.onaudioprocess = null;
+        audioProcessor.disconnect();
       }
+      if (audioSource) audioSource.disconnect();
+      if (audioGain) audioGain.disconnect();
+      if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
+
+      const context = audioContext;
+      audioContext = null;
+      audioSource = null;
+      audioProcessor = null;
+      audioGain = null;
+      microphoneStream = null;
+      return context;
+    }
+
+    function convertSamples(chunks, sourceRate) {
+      const sampleCount = chunks.reduce((total, chunk) => total + chunk.length, 0);
+      const mono = new Float32Array(sampleCount);
+      let offset = 0;
+      for (const chunk of chunks) {
+        mono.set(chunk, offset);
+        offset += chunk.length;
+      }
+
+      const targetRate = 16000;
+      const outputLength = Math.floor(mono.length * targetRate / sourceRate);
+      const resampled = new Float32Array(outputLength);
+      for (let index = 0; index < outputLength; index++) {
+        const sourceIndex = index * sourceRate / targetRate;
+        const lower = Math.floor(sourceIndex);
+        const upper = Math.min(lower + 1, mono.length - 1);
+        const fraction = sourceIndex - lower;
+        resampled[index] = mono[lower] * (1 - fraction) + mono[upper] * fraction;
+      }
+      return toWav(resampled, targetRate);
     }
 
     async function sendText(text) {
@@ -307,60 +323,73 @@
 
     async function beginRecording() {
       holdActive = true;
-      if (!modelLoaded || busy || recorder) {
+      if (!modelLoaded || busy || audioProcessor) {
         holdActive = false;
         return;
       }
       try {
+        audioContext = new AudioContext();
+        await audioContext.resume();
         microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!holdActive) {
-          microphoneStream.getTracks().forEach(track => track.stop());
-          microphoneStream = null;
+          const context = clearAudioCapture();
+          if (context && context.state !== "closed") await context.close();
           return;
         }
-        const options = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-          ? { mimeType: "audio/webm;codecs=opus" }
-          : {};
-        recorder = new MediaRecorder(microphoneStream, options);
+
+        audioSource = audioContext.createMediaStreamSource(microphoneStream);
+        audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+        audioGain = audioContext.createGain();
+        audioGain.gain.value = 0;
         audioChunks = [];
-        recorder.addEventListener("dataavailable", event => {
-          if (event.data.size) audioChunks.push(event.data);
-        });
-        recorder.addEventListener("stop", finishRecording, { once: true });
-        recorder.start();
+        audioProcessor.onaudioprocess = event => {
+          if (!holdActive) return;
+          audioChunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+        };
+        audioSource.connect(audioProcessor);
+        audioProcessor.connect(audioGain);
+        audioGain.connect(audioContext.destination);
         micButton.classList.add("recording");
         micButton.textContent = "Release to Send";
         statusText.textContent = "Recording… Release to transcribe and send.";
       } catch (error) {
         holdActive = false;
-        statusText.textContent = `Cannot access the microphone: ${error.message}`;
-        if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
-        microphoneStream = null;
-        recorder = null;
+        const context = clearAudioCapture();
+        let message = `Cannot access the microphone: ${error.message}`;
+        if (context && context.state !== "closed") {
+          try {
+            await context.close();
+          } catch (closeError) {
+            message += `; audio cleanup failed: ${closeError.message}`;
+          }
+        }
+        statusText.textContent = message;
       }
     }
 
     function endRecording() {
       holdActive = false;
-      if (recorder && recorder.state === "recording") recorder.stop();
-    }
+      if (!audioProcessor) return;
 
-    async function finishRecording() {
-      const activeRecorder = recorder;
-      recorder = null;
+      const chunks = audioChunks;
+      audioChunks = [];
+      const context = clearAudioCapture();
       micButton.classList.remove("recording");
       micButton.textContent = "Hold to Speak";
-      if (microphoneStream) microphoneStream.getTracks().forEach(track => track.stop());
-      microphoneStream = null;
-      if (!audioChunks.length) {
-        statusText.textContent = "No audio was recorded.";
-        return;
-      }
+      void finishRecording(chunks, context);
+    }
 
-      setBusy(true, "Transcribing locally… The first use may download the speech model.");
+    async function finishRecording(chunks, context) {
       try {
-        const recording = new Blob(audioChunks, { type: activeRecorder.mimeType || "audio/webm" });
-        const blob = await convertRecording(recording);
+        const sampleRate = context ? context.sampleRate : 0;
+        if (context && context.state !== "closed") await context.close();
+        if (!chunks.length) {
+          statusText.textContent = "No audio was recorded.";
+          return;
+        }
+
+        setBusy(true, "Transcribing locally… The first use may download the speech model.");
+        const blob = convertSamples(chunks, sampleRate);
         const formData = new FormData();
         formData.append("audio", blob, "speech.wav");
         const data = await request("/api/transcribe", { method: "POST", body: formData });
