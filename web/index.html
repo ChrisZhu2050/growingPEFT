@@ -86,7 +86,23 @@
         <h1>GrowingPEFT Local Chat</h1>
         <div class="subtle">Speech recognition runs locally. Hold the microphone button to speak, then release to send.</div>
       </div>
-      <label class="options"><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
+      <div class="options">
+        <label><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
+        <label for="tts-engine">Voice engine</label>
+        <select id="tts-engine">
+          <option value="browser">Browser voice</option>
+          <option value="qwen" selected>Local neural voice (Qwen3-TTS, experimental)</option>
+        </select>
+        <select id="tts-speaker" aria-label="Neural voice">
+          <option value="Serena">Serena — Chinese female</option>
+          <option value="Vivian">Vivian — Chinese female</option>
+          <option value="Uncle_Fu">Uncle Fu — Chinese male</option>
+          <option value="Dylan">Dylan — Beijing male</option>
+          <option value="Eric">Eric — Sichuan male</option>
+          <option value="Aiden">Aiden — American English male</option>
+          <option value="Ryan">Ryan — English male</option>
+        </select>
+      </div>
     </header>
 
     <section class="toolbar" aria-label="Model controls">
@@ -120,6 +136,8 @@
     const statusText = document.querySelector("#status");
     const modelSelect = document.querySelector("#model");
     const autoSpeak = document.querySelector("#auto-speak");
+    const ttsEngine = document.querySelector("#tts-engine");
+    const ttsSpeaker = document.querySelector("#tts-speaker");
     const history = [];
     let modelLoaded = false;
     let busy = false;
@@ -130,6 +148,9 @@
     let audioGain = null;
     let microphoneStream = null;
     let audioChunks = [];
+    let activeAudio = null;
+    let activeAudioUrl = null;
+    let speechRequestId = 0;
 
     function updateControls() {
       input.disabled = !modelLoaded || busy;
@@ -175,19 +196,73 @@
       scrollChat();
     }
 
-    function speak(text) {
+    function stopSpeaking() {
+      speechRequestId++;
+      window.speechSynthesis?.cancel();
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+      if (activeAudioUrl) {
+        URL.revokeObjectURL(activeAudioUrl);
+        activeAudioUrl = null;
+      }
+    }
+
+    async function speak(text) {
+      stopSpeaking();
+      const requestId = speechRequestId;
+      if (ttsEngine.value === "qwen") {
+        statusText.textContent = "Generating speech locally…";
+        try {
+          const response = await fetch("/api/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text,
+              language: "Auto",
+              speaker: ttsSpeaker.value
+            })
+          });
+          if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            throw new Error(data?.detail || `Request failed (${response.status})`);
+          }
+          const audioUrl = URL.createObjectURL(await response.blob());
+          if (requestId !== speechRequestId) {
+            URL.revokeObjectURL(audioUrl);
+            return;
+          }
+          activeAudioUrl = audioUrl;
+          activeAudio = new Audio(audioUrl);
+          activeAudio.addEventListener("ended", () => {
+            if (requestId !== speechRequestId) return;
+            stopSpeaking();
+            statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
+          }, { once: true });
+          await activeAudio.play();
+        } catch (error) {
+          if (requestId === speechRequestId) {
+            statusText.textContent = `Speech synthesis failed: ${error.message}`;
+          }
+        }
+        return;
+      }
+
       if (!("speechSynthesis" in window)) {
         statusText.textContent = "Speech synthesis is not supported by this browser.";
         return;
       }
-      window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = "zh-CN";
-      const chineseVoice = window.speechSynthesis.getVoices()
-        .find(voice => voice.lang.toLowerCase().startsWith("zh"));
-      if (chineseVoice) utterance.voice = chineseVoice;
+      const language = /[\u3400-\u9fff]/.test(text) ? "zh" : "en";
+      utterance.lang = language === "zh" ? "zh-CN" : "en-US";
+      const voice = window.speechSynthesis.getVoices()
+        .find(candidate => candidate.lang.toLowerCase().startsWith(language));
+      if (voice) utterance.voice = voice;
       window.speechSynthesis.speak(utterance);
     }
+
+    ttsEngine.addEventListener("change", stopSpeaking);
 
     function toWav(samples, sampleRate) {
       const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -313,7 +388,7 @@
         await request("/api/model/stop", { method: "POST" });
         modelLoaded = false;
         statusText.textContent = "Model stopped";
-        window.speechSynthesis?.cancel();
+        stopSpeaking();
       } catch (error) {
         statusText.textContent = `Stop failed: ${error.message}`;
       } finally {
@@ -388,7 +463,7 @@
           return;
         }
 
-        setBusy(true, "Transcribing locally… The first use may download the speech model.");
+        setBusy(true, "Transcribing locally… The first use may download Qwen3-ASR.");
         const blob = convertSamples(chunks, sampleRate);
         const formData = new FormData();
         formData.append("audio", blob, "speech.wav");
