@@ -1,17 +1,12 @@
 import gc
 import io
 import json
-import os
-import shutil
-import tempfile
-import wave
 from pathlib import Path
-from threading import Lock, RLock
+from threading import RLock
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
-import numpy as np
 import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -126,68 +121,6 @@ class ModelRuntime:
             ).strip()
 
 
-class QwenASRRecognizer:
-    MODEL_ID = "Qwen/Qwen3-ASR-0.6B-hf"
-
-    def __init__(self):
-        self._lock = Lock()
-        self._processor = None
-        self._model = None
-
-    def transcribe(self, audio_path):
-        with self._lock:
-            if self._processor is None or self._model is None:
-                try:
-                    from transformers import AutoModelForMultimodalLM, AutoProcessor
-                except ImportError as error:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=(
-                            "Qwen3-ASR requires Transformers 5.13.0 or newer "
-                            f"with native Qwen3-ASR support: {error}"
-                        ),
-                    ) from error
-
-                processor = AutoProcessor.from_pretrained(self.MODEL_ID)
-                model = AutoModelForMultimodalLM.from_pretrained(
-                    self.MODEL_ID,
-                    device_map="auto",
-                    dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
-                    use_kernels=False,
-                )
-                self._processor = processor
-                self._model = model
-
-            with wave.open(audio_path, "rb") as audio_file:
-                if (
-                    audio_file.getnchannels() != 1
-                    or audio_file.getsampwidth() != 2
-                    or audio_file.getframerate() != 16000
-                ):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Invalid audio format. Refresh the page and try again.",
-                    )
-                if audio_file.getnframes() == 0:
-                    raise HTTPException(status_code=400, detail="No audio was recorded.")
-                samples = np.frombuffer(
-                    audio_file.readframes(audio_file.getnframes()),
-                    dtype="<i2",
-                ).astype(np.float32) / 32768.0
-
-            inputs = self._processor.apply_transcription_request(audio=samples).to(
-                self._model.device,
-                self._model.dtype,
-            )
-            with torch.inference_mode():
-                output_ids = self._model.generate(**inputs, max_new_tokens=256)
-            generated_ids = output_ids[:, inputs["input_ids"].shape[1]:]
-            return self._processor.decode(
-                generated_ids,
-                return_format="transcription_only",
-            )[0].strip()
-
-
 class LocalSpeechSynthesizer:
     SERVICE_URL = "http://127.0.0.1:7861/api/synthesize"
 
@@ -218,13 +151,40 @@ class LocalSpeechSynthesizer:
                 status_code=503,
                 detail=(
                     "The local Qwen3-TTS service is unavailable. "
-                    "Start tts_service.py with the Python 3.12 environment."
+                    "Start services/tts_service.py with the Python 3.12 environment."
                 ),
             ) from error
 
 
+class LocalSpeechRecognizer:
+    SERVICE_URL = "http://127.0.0.1:7862/api/transcribe"
+
+    def transcribe(self, audio_bytes):
+        request = UrlRequest(
+            self.SERVICE_URL,
+            data=audio_bytes,
+            headers={"Content-Type": "audio/wav"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=600) as response:
+                return json.loads(response.read())["text"]
+        except HTTPError as error:
+            body = error.read()
+            try:
+                detail = json.loads(body).get("detail", body.decode("utf-8"))
+            except (json.JSONDecodeError, AttributeError):
+                detail = body.decode("utf-8", errors="replace")
+            raise HTTPException(status_code=error.code, detail=detail) from error
+        except (TimeoutError, URLError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail="The local Qwen3-ASR service is unavailable. Start services/asr_service.py.",
+            ) from error
+
+
 runtime = ModelRuntime()
-speech_recognizer = QwenASRRecognizer()
+speech_recognizer = LocalSpeechRecognizer()
 speech_synthesizer = LocalSpeechSynthesizer()
 
 
@@ -255,18 +215,13 @@ def chat(request: ChatRequest):
 
 @app.post("/api/transcribe")
 def transcribe(audio: UploadFile = File(...)):
-    temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
-            temp_path = temp_file.name
-            shutil.copyfileobj(audio.file, temp_file)
-        if os.path.getsize(temp_path) == 0:
+        audio_bytes = audio.file.read()
+        if not audio_bytes:
             raise HTTPException(status_code=400, detail="No audio was recorded.")
-        return {"text": speech_recognizer.transcribe(temp_path)}
+        return {"text": speech_recognizer.transcribe(audio_bytes)}
     finally:
         audio.file.close()
-        if temp_path is not None and os.path.exists(temp_path):
-            os.unlink(temp_path)
 
 
 @app.post("/api/synthesize")
