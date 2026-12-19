@@ -1,5 +1,6 @@
 import gc
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -7,6 +8,8 @@ import wave
 from pathlib import Path
 from threading import Lock, RLock
 from typing import Literal
+from urllib.error import HTTPError, URLError
+from urllib.request import Request as UrlRequest, urlopen
 
 import numpy as np
 import torch
@@ -150,6 +153,7 @@ class QwenASRRecognizer:
                     self.MODEL_ID,
                     device_map="auto",
                     dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+                    use_kernels=False,
                 )
                 self._processor = processor
                 self._model = model
@@ -185,49 +189,38 @@ class QwenASRRecognizer:
 
 
 class LocalSpeechSynthesizer:
-    MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-
-    def __init__(self):
-        self._lock = Lock()
-        self._model = None
+    SERVICE_URL = "http://127.0.0.1:7861/api/synthesize"
 
     def synthesize(self, text, language, speaker):
-        with self._lock:
-            if self._model is None:
-                try:
-                    from qwen_tts import Qwen3TTSModel
-                except ImportError as error:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=(
-                            "Qwen3-TTS is not ready in this environment. "
-                            "Install qwen-tts without changing the existing "
-                            f"Transformers version and install its runtime dependencies: {error}"
-                        ),
-                    ) from error
-
-                self._model = Qwen3TTSModel.from_pretrained(
-                    self.MODEL_ID,
-                    device_map="cuda:0" if torch.cuda.is_available() else "cpu",
-                    dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
-                )
-
-            samples, sample_rate = self._model.generate_custom_voice(
-                text=text,
-                language=language,
-                speaker=speaker,
-            )
-
-        pcm = np.clip(samples[0], -1.0, 1.0)
-        pcm = (pcm * 32767).astype("<i2")
-        audio_buffer = io.BytesIO()
-        with wave.open(audio_buffer, "wb") as audio_file:
-            audio_file.setnchannels(1)
-            audio_file.setsampwidth(2)
-            audio_file.setframerate(sample_rate)
-            audio_file.writeframes(pcm.tobytes())
-        audio_buffer.seek(0)
-        return audio_buffer
+        payload = json.dumps({
+            "text": text,
+            "language": language,
+            "speaker": speaker,
+        }).encode("utf-8")
+        request = UrlRequest(
+            self.SERVICE_URL,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=600) as response:
+                return io.BytesIO(response.read())
+        except HTTPError as error:
+            body = error.read()
+            try:
+                detail = json.loads(body).get("detail", body.decode("utf-8"))
+            except (json.JSONDecodeError, AttributeError):
+                detail = body.decode("utf-8", errors="replace")
+            raise HTTPException(status_code=error.code, detail=detail) from error
+        except (TimeoutError, URLError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The local Qwen3-TTS service is unavailable. "
+                    "Start tts_service.py with the Python 3.12 environment."
+                ),
+            ) from error
 
 
 runtime = ModelRuntime()

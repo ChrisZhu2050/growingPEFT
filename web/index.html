@@ -90,8 +90,8 @@
         <label><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
         <label for="tts-engine">Voice engine</label>
         <select id="tts-engine">
-          <option value="browser">Browser voice</option>
-          <option value="qwen" selected>Local neural voice (Qwen3-TTS, experimental)</option>
+          <option value="browser" selected>Browser voice</option>
+          <option value="qwen">Local neural voice (Qwen3-TTS, experimental)</option>
         </select>
         <select id="tts-speaker" aria-label="Neural voice">
           <option value="Serena">Serena — Chinese female</option>
@@ -209,6 +209,33 @@
       }
     }
 
+    function speakWithBrowser(text, requestId, statusMessage) {
+      if (!("speechSynthesis" in window)) {
+        if (requestId === speechRequestId) {
+          statusText.textContent = "Speech synthesis is not supported by this browser.";
+        }
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      const language = /[\u3400-\u9fff]/.test(text) ? "zh" : "en";
+      utterance.lang = language === "zh" ? "zh-CN" : "en-US";
+      const voice = window.speechSynthesis.getVoices()
+        .find(candidate => candidate.lang.toLowerCase().startsWith(language));
+      if (voice) utterance.voice = voice;
+      utterance.addEventListener("end", () => {
+        if (requestId === speechRequestId) {
+          statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
+        }
+      }, { once: true });
+      utterance.addEventListener("error", event => {
+        if (requestId === speechRequestId) {
+          statusText.textContent = `Browser speech synthesis failed: ${event.error}`;
+        }
+      }, { once: true });
+      statusText.textContent = statusMessage;
+      window.speechSynthesis.speak(utterance);
+    }
+
     async function speak(text) {
       stopSpeaking();
       const requestId = speechRequestId;
@@ -243,23 +270,18 @@
           await activeAudio.play();
         } catch (error) {
           if (requestId === speechRequestId) {
-            statusText.textContent = `Speech synthesis failed: ${error.message}`;
+            ttsEngine.value = "browser";
+            speakWithBrowser(
+              text,
+              requestId,
+              `Qwen3-TTS unavailable; using browser voice. (${error.message})`
+            );
           }
         }
         return;
       }
 
-      if (!("speechSynthesis" in window)) {
-        statusText.textContent = "Speech synthesis is not supported by this browser.";
-        return;
-      }
-      const utterance = new SpeechSynthesisUtterance(text);
-      const language = /[\u3400-\u9fff]/.test(text) ? "zh" : "en";
-      utterance.lang = language === "zh" ? "zh-CN" : "en-US";
-      const voice = window.speechSynthesis.getVoices()
-        .find(candidate => candidate.lang.toLowerCase().startsWith(language));
-      if (voice) utterance.voice = voice;
-      window.speechSynthesis.speak(utterance);
+      speakWithBrowser(text, requestId, "Speaking with browser voice…");
     }
 
     ttsEngine.addEventListener("change", stopSpeaking);
