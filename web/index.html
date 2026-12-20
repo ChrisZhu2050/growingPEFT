@@ -88,19 +88,9 @@
       </div>
       <div class="options">
         <label><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
-        <label for="tts-engine">Voice engine</label>
-        <select id="tts-engine">
-          <option value="browser">Browser voice</option>
-          <option value="qwen" selected>Local neural voice (Qwen3-TTS, experimental)</option>
-        </select>
-        <select id="tts-speaker" aria-label="Neural voice">
-          <option value="Serena">Serena — Chinese female</option>
-          <option value="Vivian">Vivian — Chinese female</option>
-          <option value="Uncle_Fu">Uncle Fu — Chinese male</option>
-          <option value="Dylan">Dylan — Beijing male</option>
-          <option value="Eric">Eric — Sichuan male</option>
-          <option value="Aiden">Aiden — American English male</option>
-          <option value="Ryan">Ryan — English male</option>
+        <select id="tts-speaker" aria-label="Voice">
+          <option value="female">Female — Mandarin zf_001 / English Heart</option>
+          <option value="male">Male — Mandarin zm_010 / English Fenrir</option>
         </select>
       </div>
     </header>
@@ -110,13 +100,13 @@
         <option value="tact">TACTutor</option>
         <option value="qwen">Qwen3.5-4B</option>
       </select>
-      <button id="start" class="primary">Start Model</button>
+      <button id="start" class="primary">Load Selected Model</button>
       <button id="stop" class="danger" disabled>Stop Model</button>
       <span id="status" role="status">Model is stopped</span>
     </section>
 
     <section id="chat" aria-live="polite" aria-label="Conversation">
-      <div class="subtle">Start the model to chat by typing or holding the microphone button.</div>
+      <div class="subtle">Local models are loading. Chat will be available when the chat model is ready.</div>
     </section>
 
     <section class="composer" aria-label="Message composer">
@@ -136,10 +126,11 @@
     const statusText = document.querySelector("#status");
     const modelSelect = document.querySelector("#model");
     const autoSpeak = document.querySelector("#auto-speak");
-    const ttsEngine = document.querySelector("#tts-engine");
     const ttsSpeaker = document.querySelector("#tts-speaker");
     const history = [];
     let modelLoaded = false;
+    let modelLoading = true;
+    let speechStatus = { asr: null, tts: null };
     let busy = false;
     let holdActive = false;
     let audioContext = null;
@@ -150,15 +141,18 @@
     let audioChunks = [];
     let activeAudio = null;
     let activeAudioUrl = null;
+    let activeSpeechReader = null;
+    const activeAudioUrls = new Set();
     let speechRequestId = 0;
 
     function updateControls() {
-      input.disabled = !modelLoaded || busy;
-      sendButton.disabled = !modelLoaded || busy;
-      micButton.disabled = !modelLoaded || busy;
-      startButton.disabled = busy;
-      stopButton.disabled = !modelLoaded || busy;
-      modelSelect.disabled = busy;
+      input.disabled = !modelLoaded || modelLoading || busy;
+      sendButton.disabled = !modelLoaded || modelLoading || busy;
+      micButton.disabled = !modelLoaded || modelLoading || busy || !speechStatus.asr?.model_loaded;
+      ttsSpeaker.disabled = !speechStatus.tts?.model_loaded;
+      startButton.disabled = busy || modelLoading;
+      stopButton.disabled = !modelLoaded || modelLoading || busy;
+      modelSelect.disabled = busy || modelLoading;
     }
 
     async function request(url, options = {}) {
@@ -198,93 +192,169 @@
 
     function stopSpeaking() {
       speechRequestId++;
-      window.speechSynthesis?.cancel();
+      if (activeSpeechReader) {
+        void activeSpeechReader.cancel();
+        activeSpeechReader = null;
+      }
       if (activeAudio) {
         activeAudio.pause();
         activeAudio = null;
       }
-      if (activeAudioUrl) {
-        URL.revokeObjectURL(activeAudioUrl);
-        activeAudioUrl = null;
+      for (const audioUrl of activeAudioUrls) {
+        URL.revokeObjectURL(audioUrl);
       }
-    }
-
-    function speakWithBrowser(text, requestId, statusMessage) {
-      if (!("speechSynthesis" in window)) {
-        if (requestId === speechRequestId) {
-          statusText.textContent = "Speech synthesis is not supported by this browser.";
-        }
-        return;
-      }
-      const utterance = new SpeechSynthesisUtterance(text);
-      const language = /[\u3400-\u9fff]/.test(text) ? "zh" : "en";
-      utterance.lang = language === "zh" ? "zh-CN" : "en-US";
-      const voice = window.speechSynthesis.getVoices()
-        .find(candidate => candidate.lang.toLowerCase().startsWith(language));
-      if (voice) utterance.voice = voice;
-      utterance.addEventListener("end", () => {
-        if (requestId === speechRequestId) {
-          statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
-        }
-      }, { once: true });
-      utterance.addEventListener("error", event => {
-        if (requestId === speechRequestId) {
-          statusText.textContent = `Browser speech synthesis failed: ${event.error}`;
-        }
-      }, { once: true });
-      statusText.textContent = statusMessage;
-      window.speechSynthesis.speak(utterance);
+      activeAudioUrls.clear();
+      activeAudioUrl = null;
     }
 
     async function speak(text) {
-      stopSpeaking();
-      const requestId = speechRequestId;
-      if (ttsEngine.value === "qwen") {
-        statusText.textContent = "Generating speech locally…";
-        try {
-          const response = await fetch("/api/synthesize", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              text,
-              language: "Auto",
-              speaker: ttsSpeaker.value
-            })
-          });
-          if (!response.ok) {
-            const data = await response.json().catch(() => null);
-            throw new Error(data?.detail || `Request failed (${response.status})`);
-          }
-          const audioUrl = URL.createObjectURL(await response.blob());
-          if (requestId !== speechRequestId) {
-            URL.revokeObjectURL(audioUrl);
-            return;
-          }
-          activeAudioUrl = audioUrl;
-          activeAudio = new Audio(audioUrl);
-          activeAudio.addEventListener("ended", () => {
-            if (requestId !== speechRequestId) return;
-            stopSpeaking();
-            statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
-          }, { once: true });
-          await activeAudio.play();
-        } catch (error) {
-          if (requestId === speechRequestId) {
-            ttsEngine.value = "browser";
-            speakWithBrowser(
-              text,
-              requestId,
-              `Qwen3-TTS unavailable; using browser voice. (${error.message})`
-            );
-          }
-        }
+      if (!speechStatus.tts?.model_loaded) {
+        statusText.textContent = speechStatus.tts?.error
+          ? `Local voice unavailable: ${speechStatus.tts.error}`
+          : "Local voice is still loading.";
         return;
       }
+      stopSpeaking();
+      const requestId = speechRequestId;
+      const audioQueue = [];
+      let playbackActive = false;
+      let streamComplete = false;
+      let streamFailed = false;
+      let partNumber = 0;
 
-      speakWithBrowser(text, requestId, "Speaking with browser voice…");
+      function releaseAudio(audioUrl, audio) {
+        URL.revokeObjectURL(audioUrl);
+        activeAudioUrls.delete(audioUrl);
+        if (activeAudioUrl === audioUrl) activeAudioUrl = null;
+        if (activeAudio === audio) activeAudio = null;
+      }
+
+      function playNextAudio() {
+        if (requestId !== speechRequestId || playbackActive) return;
+        const audioUrl = audioQueue.shift();
+        if (!audioUrl) {
+          if (streamComplete) {
+            statusText.textContent = streamFailed
+              ? "Speech finished with an error."
+              : modelLoaded ? "Model is ready to chat" : "Model is stopped";
+          }
+          return;
+        }
+
+        playbackActive = true;
+        partNumber++;
+        const audio = new Audio(audioUrl);
+        activeAudioUrl = audioUrl;
+        activeAudio = audio;
+        const onFinished = () => {
+          if (requestId !== speechRequestId) return;
+          releaseAudio(audioUrl, audio);
+          playbackActive = false;
+          playNextAudio();
+        };
+        audio.addEventListener("ended", onFinished, { once: true });
+        audio.addEventListener("error", () => {
+          if (requestId !== speechRequestId) return;
+          streamFailed = true;
+          onFinished();
+        }, { once: true });
+        statusText.textContent = `Speaking part ${partNumber}…`;
+        audio.play().catch(error => {
+          if (requestId !== speechRequestId) return;
+          streamFailed = true;
+          releaseAudio(audioUrl, audio);
+          playbackActive = false;
+          statusText.textContent = `Local speech playback failed: ${error.message}`;
+          playNextAudio();
+        });
+      }
+
+      function enqueueAudio(audioBytes) {
+        const audioUrl = URL.createObjectURL(
+          new Blob([audioBytes], { type: "audio/wav" })
+        );
+        activeAudioUrls.add(audioUrl);
+        audioQueue.push(audioUrl);
+        playNextAudio();
+      }
+
+      function handleStreamMessage(line) {
+        if (!line.trim()) return false;
+        const message = JSON.parse(line);
+        if (message.error) throw new Error(message.error);
+        if (message.audio) {
+          const binary = atob(message.audio);
+          const audioBytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index++) {
+            audioBytes[index] = binary.charCodeAt(index);
+          }
+          enqueueAudio(audioBytes);
+        }
+        return message.done === true;
+      }
+
+      statusText.textContent = "Generating speech locally…";
+      try {
+        const response = await fetch("/api/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            language: "Auto",
+            voice: ttsSpeaker.value,
+            speaker: ttsSpeaker.value === "female" ? "Serena" : "Ryan"
+          })
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => null);
+          throw new Error(data?.detail || `Request failed (${response.status})`);
+        }
+
+        if (response.headers.get("content-type")?.includes("audio/wav")) {
+          enqueueAudio(await response.arrayBuffer());
+          streamComplete = true;
+          playNextAudio();
+          return;
+        }
+
+        const reader = response.body.getReader();
+        activeSpeechReader = reader;
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let receivedDone = false;
+        while (true) {
+          if (requestId !== speechRequestId) {
+            await reader.cancel();
+            return;
+          }
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+          for (const line of lines) {
+            receivedDone = handleStreamMessage(line) || receivedDone;
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          receivedDone = handleStreamMessage(buffer) || receivedDone;
+        }
+        if (requestId !== speechRequestId) return;
+        activeSpeechReader = null;
+        if (!receivedDone) throw new Error("TTS stream ended before completion.");
+        streamComplete = true;
+        playNextAudio();
+      } catch (error) {
+        streamFailed = true;
+        streamComplete = true;
+        if (requestId === speechRequestId) {
+          activeSpeechReader = null;
+          statusText.textContent = `Local speech synthesis failed: ${error.message}`;
+          playNextAudio();
+        }
+      }
     }
-
-    ttsEngine.addEventListener("change", stopSpeaking);
 
     function toWav(samples, sampleRate) {
       const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -369,8 +439,11 @@
         });
         history.push({ role: "assistant", content: data.reply });
         addMessage("assistant", data.reply);
-        if (autoSpeak.checked && data.reply) speak(data.reply);
-        statusText.textContent = "Model is running";
+        if (autoSpeak.checked && data.reply && speechStatus.tts?.model_loaded) {
+          void speak(data.reply);
+        } else {
+          statusText.textContent = "Model is ready to chat";
+        }
       } catch (error) {
         statusText.textContent = `Chat failed: ${error.message}`;
       } finally {
@@ -388,6 +461,7 @@
 
     startButton.addEventListener("click", async () => {
       modelLoaded = false;
+      modelLoading = true;
       setBusy(true, "Loading model… The first launch may need to download model files.");
       try {
         await request("/api/model/start", {
@@ -400,6 +474,7 @@
       } catch (error) {
         statusText.textContent = `Start failed: ${error.message}`;
       } finally {
+        modelLoading = false;
         setBusy(false);
       }
     });
@@ -409,6 +484,7 @@
       try {
         await request("/api/model/stop", { method: "POST" });
         modelLoaded = false;
+        modelLoading = false;
         statusText.textContent = "Model stopped";
         stopSpeaking();
       } catch (error) {
@@ -513,14 +589,55 @@
     micButton.addEventListener("lostpointercapture", endRecording);
     micButton.addEventListener("contextmenu", event => event.preventDefault());
 
-    request("/api/status").then(data => {
-      modelLoaded = data.loaded;
-      if (data.model_key) modelSelect.value = data.model_key;
-      statusText.textContent = modelLoaded ? "Model is running" : "Model is stopped";
-      updateControls();
-    }).catch(error => {
-      statusText.textContent = `Cannot connect to the server: ${error.message}`;
-    });
+    async function refreshStatus() {
+      try {
+        const data = await request("/api/status");
+        modelLoaded = data.loaded;
+        modelLoading = data.loading;
+        speechStatus = data.speech || speechStatus;
+        if (data.model_key) modelSelect.value = data.model_key;
+        const intro = chat.querySelector(".subtle");
+        if (intro) {
+          intro.textContent = modelLoaded
+            ? "Type a message or hold the microphone button to speak."
+            : "Chat will be available when the chat model is ready.";
+        }
+        if (!busy) {
+          if (modelLoading) {
+            statusText.textContent = `Loading ${data.model_key || "chat"} model…`;
+          } else if (data.error) {
+            statusText.textContent = `Model failed to load: ${data.error}`;
+          } else if (!modelLoaded) {
+            statusText.textContent = "Model is stopped";
+          } else {
+            const failed = ["asr", "tts"]
+              .filter(name => speechStatus[name]?.error && speechStatus[name]?.available !== false)
+              .map(name => `${name.toUpperCase()} failed: ${speechStatus[name].error}`);
+            const unavailable = ["asr", "tts"]
+              .filter(name => speechStatus[name]?.available === false);
+            const pending = ["asr", "tts"]
+              .filter(name => !speechStatus[name]?.model_loaded && !speechStatus[name]?.error);
+            if (failed.length) {
+              statusText.textContent = `Model is ready to chat; ${failed.join(", ")}`;
+            } else if (unavailable.length) {
+              statusText.textContent = `Model is ready to chat; waiting for ${unavailable.join(" and ").toUpperCase()} service…`;
+            } else if (pending.length) {
+              statusText.textContent = `Model is ready to chat; loading ${pending.join(" and ").toUpperCase()}…`;
+            } else {
+              statusText.textContent = "Model is ready to chat";
+            }
+          }
+        }
+        updateControls();
+      } catch (error) {
+        if (!busy) statusText.textContent = `Cannot connect to the server: ${error.message}`;
+      } finally {
+        window.setTimeout(refreshStatus, 5000);
+      }
+    }
+
+    updateControls();
+    refreshStatus();
   </script>
 </body>
 </html>
