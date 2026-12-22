@@ -61,13 +61,10 @@
     .message { max-width: 82%; padding: 11px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .message.user { align-self: flex-end; color: #fff; background: #315ee8; border-bottom-right-radius: 4px; }
     .message.assistant { align-self: flex-start; background: #eef1f7; border-bottom-left-radius: 4px; }
-    .message .speak { display: block; min-height: 30px; margin: 8px 0 0; padding: 4px 9px; font-size: 12px; }
     .composer { display: flex; align-items: stretch; gap: 9px; }
     textarea { flex: 1; min-height: 48px; max-height: 150px; resize: vertical; border: 1px solid #d5dbe6; border-radius: 9px; padding: 11px; }
     #mic { min-width: 108px; touch-action: none; user-select: none; }
     #mic.recording { color: #fff; border-color: #d92d20; background: #d92d20; }
-    .options { display: flex; align-items: center; gap: 6px; color: #475467; font-size: 13px; }
-    .options input { accent-color: #315ee8; }
     @media (max-width: 600px) {
       main { padding: 10px; gap: 9px; }
       header { align-items: flex-start; flex-direction: column; }
@@ -85,13 +82,6 @@
       <div>
         <h1>GrowingPEFT Local Chat</h1>
         <div class="subtle">Speech recognition runs locally. Hold the microphone button to speak, then release to send.</div>
-      </div>
-      <div class="options">
-        <label><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
-        <select id="tts-speaker" aria-label="Voice">
-          <option value="female">Female — Serena</option>
-          <option value="male">Male — Ryan</option>
-        </select>
       </div>
     </header>
 
@@ -125,12 +115,10 @@
     const stopButton = document.querySelector("#stop");
     const statusText = document.querySelector("#status");
     const modelSelect = document.querySelector("#model");
-    const autoSpeak = document.querySelector("#auto-speak");
-    const ttsSpeaker = document.querySelector("#tts-speaker");
     const history = [];
     let modelLoaded = false;
     let modelLoading = true;
-    let speechStatus = { asr: null, tts: null };
+    let speechStatus = { asr: null };
     let busy = false;
     let holdActive = false;
     let audioContext = null;
@@ -139,17 +127,11 @@
     let audioGain = null;
     let microphoneStream = null;
     let audioChunks = [];
-    let activeAudio = null;
-    let activeAudioUrl = null;
-    let activeSpeechReader = null;
-    const activeAudioUrls = new Set();
-    let speechRequestId = 0;
 
     function updateControls() {
       input.disabled = !modelLoaded || modelLoading || busy;
       sendButton.disabled = !modelLoaded || modelLoading || busy;
       micButton.disabled = !modelLoaded || modelLoading || busy || !speechStatus.asr?.model_loaded;
-      ttsSpeaker.disabled = !speechStatus.tts?.model_loaded;
       startButton.disabled = busy || modelLoading;
       stopButton.disabled = !modelLoaded || modelLoading || busy;
       modelSelect.disabled = busy || modelLoading;
@@ -179,184 +161,8 @@
       const content = document.createElement("div");
       content.textContent = text;
       bubble.append(content);
-      if (role === "assistant") {
-        const speakButton = document.createElement("button");
-        speakButton.className = "speak";
-        speakButton.textContent = "🔊 Read Aloud";
-        speakButton.addEventListener("click", () => speak(text));
-        bubble.append(speakButton);
-      }
       chat.append(bubble);
       scrollChat();
-    }
-
-    function stopSpeaking() {
-      speechRequestId++;
-      if (activeSpeechReader) {
-        void activeSpeechReader.cancel();
-        activeSpeechReader = null;
-      }
-      if (activeAudio) {
-        activeAudio.pause();
-        activeAudio = null;
-      }
-      for (const audioUrl of activeAudioUrls) {
-        URL.revokeObjectURL(audioUrl);
-      }
-      activeAudioUrls.clear();
-      activeAudioUrl = null;
-    }
-
-    async function speak(text) {
-      if (!speechStatus.tts?.model_loaded) {
-        statusText.textContent = speechStatus.tts?.error
-          ? `Qwen3-TTS unavailable: ${speechStatus.tts.error}`
-          : "Qwen3-TTS is still loading.";
-        return;
-      }
-      stopSpeaking();
-      const requestId = speechRequestId;
-      const audioQueue = [];
-      let playbackActive = false;
-      let streamComplete = false;
-      let streamFailed = false;
-      let streamError = null;
-      let partNumber = 0;
-
-      function releaseAudio(audioUrl, audio) {
-        URL.revokeObjectURL(audioUrl);
-        activeAudioUrls.delete(audioUrl);
-        if (activeAudioUrl === audioUrl) activeAudioUrl = null;
-        if (activeAudio === audio) activeAudio = null;
-      }
-
-      function playNextAudio() {
-        if (requestId !== speechRequestId || playbackActive) return;
-        const audioUrl = audioQueue.shift();
-        if (!audioUrl) {
-          if (streamComplete) {
-            statusText.textContent = streamFailed
-              ? `Speech failed: ${streamError || "Audio playback failed."}`
-              : modelLoaded ? "Model is ready to chat" : "Model is stopped";
-          }
-          return;
-        }
-
-        playbackActive = true;
-        partNumber++;
-        const audio = new Audio(audioUrl);
-        activeAudioUrl = audioUrl;
-        activeAudio = audio;
-        const onFinished = () => {
-          if (requestId !== speechRequestId) return;
-          releaseAudio(audioUrl, audio);
-          playbackActive = false;
-          playNextAudio();
-        };
-        audio.addEventListener("ended", onFinished, { once: true });
-        audio.addEventListener("error", () => {
-          if (requestId !== speechRequestId) return;
-          streamFailed = true;
-          streamError = "The browser could not decode or play the audio.";
-          onFinished();
-        }, { once: true });
-        statusText.textContent = `Speaking part ${partNumber}…`;
-        audio.play().catch(error => {
-          if (requestId !== speechRequestId) return;
-          streamFailed = true;
-          streamError = `Audio playback failed: ${error.message}`;
-          releaseAudio(audioUrl, audio);
-          playbackActive = false;
-          statusText.textContent = streamError;
-          playNextAudio();
-        });
-      }
-
-      function enqueueAudio(audioBytes) {
-        const audioUrl = URL.createObjectURL(
-          new Blob([audioBytes], { type: "audio/wav" })
-        );
-        activeAudioUrls.add(audioUrl);
-        audioQueue.push(audioUrl);
-        playNextAudio();
-      }
-
-      function handleStreamMessage(line) {
-        if (!line.trim()) return false;
-        const message = JSON.parse(line);
-        if (message.error) throw new Error(message.error);
-        if (message.audio) {
-          const binary = atob(message.audio);
-          const audioBytes = new Uint8Array(binary.length);
-          for (let index = 0; index < binary.length; index++) {
-            audioBytes[index] = binary.charCodeAt(index);
-          }
-          enqueueAudio(audioBytes);
-        }
-        return message.done === true;
-      }
-
-      statusText.textContent = "Generating speech locally…";
-      try {
-        const response = await fetch("/api/synthesize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text,
-            language: "Auto",
-            speaker: ttsSpeaker.value === "female" ? "Serena" : "Ryan"
-          })
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => null);
-          throw new Error(data?.detail || `Request failed (${response.status})`);
-        }
-
-        if (response.headers.get("content-type")?.includes("audio/wav")) {
-          enqueueAudio(await response.arrayBuffer());
-          streamComplete = true;
-          playNextAudio();
-          return;
-        }
-
-        const reader = response.body.getReader();
-        activeSpeechReader = reader;
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let receivedDone = false;
-        while (true) {
-          if (requestId !== speechRequestId) {
-            await reader.cancel();
-            return;
-          }
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop();
-          for (const line of lines) {
-            receivedDone = handleStreamMessage(line) || receivedDone;
-          }
-        }
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          receivedDone = handleStreamMessage(buffer) || receivedDone;
-        }
-        if (requestId !== speechRequestId) return;
-        activeSpeechReader = null;
-        if (!receivedDone) throw new Error("TTS stream ended before completion.");
-        streamComplete = true;
-        playNextAudio();
-      } catch (error) {
-        streamFailed = true;
-        streamError = error.message;
-        streamComplete = true;
-        if (requestId === speechRequestId) {
-          activeSpeechReader = null;
-          statusText.textContent = `Local speech synthesis failed: ${error.message}`;
-          playNextAudio();
-        }
-      }
     }
 
     function toWav(samples, sampleRate) {
@@ -442,11 +248,7 @@
         });
         history.push({ role: "assistant", content: data.reply });
         addMessage("assistant", data.reply);
-        if (autoSpeak.checked && data.reply) {
-          void speak(data.reply);
-        } else {
-          statusText.textContent = "Model is ready to chat";
-        }
+        statusText.textContent = "Model is ready to chat";
       } catch (error) {
         statusText.textContent = `Chat failed: ${error.message}`;
       } finally {
@@ -489,7 +291,6 @@
         modelLoaded = false;
         modelLoading = false;
         statusText.textContent = "Model stopped";
-        stopSpeaking();
       } catch (error) {
         statusText.textContent = `Stop failed: ${error.message}`;
       } finally {
@@ -613,10 +414,7 @@
           } else if (!modelLoaded) {
             statusText.textContent = "Model is stopped";
           } else {
-            const speechServices = [
-              { name: "asr", label: "ASR" },
-              { name: "tts", label: "Qwen3-TTS" }
-            ];
+            const speechServices = [{ name: "asr", label: "ASR" }];
             const failed = speechServices
               .filter(({ name }) => speechStatus[name]?.error && speechStatus[name]?.available !== false)
               .map(({ name, label }) => `${label} failed: ${speechStatus[name].error}`);

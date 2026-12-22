@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from services import asr_service, tts_service
+from services import asr_service
 import web_app
 
 
@@ -21,16 +21,6 @@ class ModelPreloadingTests(unittest.TestCase):
         thread_class.assert_called_once_with(
             target=asr_service._preload_model,
             name="asr-model-loader",
-            daemon=True,
-        )
-
-    @patch("services.tts_service.Thread")
-    def test_tts_startup_starts_model_loader(self, thread_class):
-        self.run_lifespan(tts_service.app)
-
-        thread_class.assert_called_once_with(
-            target=tts_service._preload_model,
-            name="tts-model-loader",
             daemon=True,
         )
 

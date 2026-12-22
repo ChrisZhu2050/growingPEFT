@@ -11,7 +11,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -42,14 +42,6 @@ class ChatRequest(BaseModel):
 
 class StartRequest(BaseModel):
     model_key: str
-
-
-class SynthesisRequest(BaseModel):
-    text: str
-    language: Literal["Auto", "Chinese", "English"] = "Auto"
-    speaker: Literal[
-        "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden"
-    ] = "Serena"
 
 
 class ModelRuntime:
@@ -169,40 +161,6 @@ class ModelRuntime:
             return self._tokenizer.decode(generated, skip_special_tokens=True).strip()
 
 
-class LocalSpeechSynthesizer:
-    SERVICE_URL = "http://127.0.0.1:7861/api/synthesize"
-
-    def synthesize(self, text, language, speaker):
-        payload = json.dumps({
-            "text": text,
-            "language": language,
-            "speaker": speaker,
-        }).encode("utf-8")
-        request = UrlRequest(
-            self.SERVICE_URL,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            return urlopen(request, timeout=600)
-        except HTTPError as error:
-            body = error.read()
-            try:
-                detail = json.loads(body).get("detail", body.decode("utf-8"))
-            except (json.JSONDecodeError, AttributeError):
-                detail = body.decode("utf-8", errors="replace")
-            raise HTTPException(status_code=error.code, detail=detail) from error
-        except (TimeoutError, URLError) as error:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "The local TTS service is unavailable. "
-                    "Start it with start_local_services.bat."
-                ),
-            ) from error
-
-
 class LocalSpeechRecognizer:
     SERVICE_URL = "http://127.0.0.1:7862/api/transcribe"
 
@@ -232,7 +190,6 @@ class LocalSpeechRecognizer:
 
 runtime = ModelRuntime()
 speech_recognizer = LocalSpeechRecognizer()
-speech_synthesizer = LocalSpeechSynthesizer()
 
 
 def _service_status(url):
@@ -276,7 +233,6 @@ def status():
     result = runtime.status()
     result["speech"] = {
         "asr": _service_status("http://127.0.0.1:7862/health"),
-        "tts": _service_status("http://127.0.0.1:7861/health"),
     }
     return result
 
@@ -305,35 +261,6 @@ def transcribe(audio: UploadFile = File(...)):
         return {"text": speech_recognizer.transcribe(audio_bytes)}
     finally:
         audio.file.close()
-
-
-@app.post("/api/synthesize")
-def synthesize(request: SynthesisRequest):
-    if not request.text.strip():
-        raise HTTPException(status_code=400, detail="Text to speak cannot be empty.")
-    if len(request.text) > 4000:
-        raise HTTPException(status_code=413, detail="Text to speak is too long.")
-
-    audio = speech_synthesizer.synthesize(
-        request.text.strip(),
-        request.language,
-        request.speaker,
-    )
-
-    def stream_audio():
-        try:
-            while True:
-                chunk = audio.read1(65536)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            audio.close()
-
-    return StreamingResponse(
-        stream_audio(),
-        media_type=audio.headers.get_content_type(),
-    )
 
 
 if __name__ == "__main__":
