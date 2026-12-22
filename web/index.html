@@ -89,8 +89,8 @@
       <div class="options">
         <label><input id="auto-speak" type="checkbox" checked> Read replies aloud automatically</label>
         <select id="tts-speaker" aria-label="Voice">
-          <option value="female">Female — Mandarin zf_001 / English Heart</option>
-          <option value="male">Male — Mandarin zm_010 / English Fenrir</option>
+          <option value="female">Female — Serena</option>
+          <option value="male">Male — Ryan</option>
         </select>
       </div>
     </header>
@@ -210,8 +210,8 @@
     async function speak(text) {
       if (!speechStatus.tts?.model_loaded) {
         statusText.textContent = speechStatus.tts?.error
-          ? `Local voice unavailable: ${speechStatus.tts.error}`
-          : "Local voice is still loading.";
+          ? `Qwen3-TTS unavailable: ${speechStatus.tts.error}`
+          : "Qwen3-TTS is still loading.";
         return;
       }
       stopSpeaking();
@@ -220,6 +220,7 @@
       let playbackActive = false;
       let streamComplete = false;
       let streamFailed = false;
+      let streamError = null;
       let partNumber = 0;
 
       function releaseAudio(audioUrl, audio) {
@@ -235,7 +236,7 @@
         if (!audioUrl) {
           if (streamComplete) {
             statusText.textContent = streamFailed
-              ? "Speech finished with an error."
+              ? `Speech failed: ${streamError || "Audio playback failed."}`
               : modelLoaded ? "Model is ready to chat" : "Model is stopped";
           }
           return;
@@ -256,15 +257,17 @@
         audio.addEventListener("error", () => {
           if (requestId !== speechRequestId) return;
           streamFailed = true;
+          streamError = "The browser could not decode or play the audio.";
           onFinished();
         }, { once: true });
         statusText.textContent = `Speaking part ${partNumber}…`;
         audio.play().catch(error => {
           if (requestId !== speechRequestId) return;
           streamFailed = true;
+          streamError = `Audio playback failed: ${error.message}`;
           releaseAudio(audioUrl, audio);
           playbackActive = false;
-          statusText.textContent = `Local speech playback failed: ${error.message}`;
+          statusText.textContent = streamError;
           playNextAudio();
         });
       }
@@ -301,7 +304,6 @@
           body: JSON.stringify({
             text,
             language: "Auto",
-            voice: ttsSpeaker.value,
             speaker: ttsSpeaker.value === "female" ? "Serena" : "Ryan"
           })
         });
@@ -347,6 +349,7 @@
         playNextAudio();
       } catch (error) {
         streamFailed = true;
+        streamError = error.message;
         streamComplete = true;
         if (requestId === speechRequestId) {
           activeSpeechReader = null;
@@ -439,7 +442,7 @@
         });
         history.push({ role: "assistant", content: data.reply });
         addMessage("assistant", data.reply);
-        if (autoSpeak.checked && data.reply && speechStatus.tts?.model_loaded) {
+        if (autoSpeak.checked && data.reply) {
           void speak(data.reply);
         } else {
           statusText.textContent = "Model is ready to chat";
@@ -610,19 +613,25 @@
           } else if (!modelLoaded) {
             statusText.textContent = "Model is stopped";
           } else {
-            const failed = ["asr", "tts"]
-              .filter(name => speechStatus[name]?.error && speechStatus[name]?.available !== false)
-              .map(name => `${name.toUpperCase()} failed: ${speechStatus[name].error}`);
-            const unavailable = ["asr", "tts"]
-              .filter(name => speechStatus[name]?.available === false);
-            const pending = ["asr", "tts"]
-              .filter(name => !speechStatus[name]?.model_loaded && !speechStatus[name]?.error);
+            const speechServices = [
+              { name: "asr", label: "ASR" },
+              { name: "tts", label: "Qwen3-TTS" }
+            ];
+            const failed = speechServices
+              .filter(({ name }) => speechStatus[name]?.error && speechStatus[name]?.available !== false)
+              .map(({ name, label }) => `${label} failed: ${speechStatus[name].error}`);
+            const unavailable = speechServices
+              .filter(({ name }) => speechStatus[name]?.available === false)
+              .map(({ label }) => label);
+            const pending = speechServices
+              .filter(({ name }) => !speechStatus[name]?.model_loaded && !speechStatus[name]?.error)
+              .map(({ label }) => label);
             if (failed.length) {
               statusText.textContent = `Model is ready to chat; ${failed.join(", ")}`;
             } else if (unavailable.length) {
-              statusText.textContent = `Model is ready to chat; waiting for ${unavailable.join(" and ").toUpperCase()} service…`;
+              statusText.textContent = `Model is ready to chat; waiting for ${unavailable.join(" and ")} service…`;
             } else if (pending.length) {
-              statusText.textContent = `Model is ready to chat; loading ${pending.join(" and ").toUpperCase()}…`;
+              statusText.textContent = `Model is ready to chat; loading ${pending.join(" and ")}…`;
             } else {
               statusText.textContent = "Model is ready to chat";
             }

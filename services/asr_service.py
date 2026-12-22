@@ -1,6 +1,7 @@
 import io
 import logging
 import wave
+from contextlib import asynccontextmanager
 from time import perf_counter
 from threading import Lock, Thread
 
@@ -10,8 +11,16 @@ from fastapi import Body, FastAPI, HTTPException
 
 
 MODEL_ID = "Qwen/Qwen3-ASR-0.6B-hf"
-app = FastAPI(title="GrowingPEFT Qwen3-ASR")
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    preload_model()
+    yield
+
+
+app = FastAPI(title="GrowingPEFT Qwen3-ASR", lifespan=lifespan)
 
 
 def _decode_wav_audio(audio_bytes):
@@ -149,7 +158,6 @@ def _preload_model():
         logger.exception("Failed to preload the Qwen3-ASR model.")
 
 
-@app.on_event("startup")
 def preload_model():
     Thread(target=_preload_model, name="asr-model-loader", daemon=True).start()
 

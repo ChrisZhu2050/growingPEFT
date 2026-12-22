@@ -1,6 +1,7 @@
 import io
 import logging
 import wave
+from contextlib import asynccontextmanager
 from time import perf_counter
 from threading import Lock, Thread
 from typing import Literal
@@ -13,8 +14,16 @@ from pydantic import BaseModel
 
 
 MODEL_ID = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
-app = FastAPI(title="GrowingPEFT Qwen3-TTS")
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    preload_model()
+    yield
+
+
+app = FastAPI(title="GrowingPEFT Qwen3-TTS", lifespan=lifespan)
 
 
 class SynthesisRequest(BaseModel):
@@ -157,7 +166,6 @@ def _preload_model():
         logger.exception("Failed to preload the Qwen3-TTS model.")
 
 
-@app.on_event("startup")
 def preload_model():
     Thread(target=_preload_model, name="tts-model-loader", daemon=True).start()
 
@@ -165,4 +173,9 @@ def preload_model():
 if __name__ == "__main__":
     import uvicorn
 
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
     uvicorn.run(app, host="127.0.0.1", port=7861)

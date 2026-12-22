@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import patch
 
@@ -6,9 +7,16 @@ import web_app
 
 
 class ModelPreloadingTests(unittest.TestCase):
+    def run_lifespan(self, app):
+        async def enter_lifespan():
+            async with app.router.lifespan_context(app):
+                pass
+
+        asyncio.run(enter_lifespan())
+
     @patch("services.asr_service.Thread")
     def test_asr_startup_starts_model_loader(self, thread_class):
-        asr_service.preload_model()
+        self.run_lifespan(asr_service.app)
 
         thread_class.assert_called_once_with(
             target=asr_service._preload_model,
@@ -18,7 +26,7 @@ class ModelPreloadingTests(unittest.TestCase):
 
     @patch("services.tts_service.Thread")
     def test_tts_startup_starts_model_loader(self, thread_class):
-        tts_service.preload_model()
+        self.run_lifespan(tts_service.app)
 
         thread_class.assert_called_once_with(
             target=tts_service._preload_model,
@@ -28,7 +36,7 @@ class ModelPreloadingTests(unittest.TestCase):
 
     @patch("web_app.Thread")
     def test_web_app_startup_starts_default_chat_model_loader(self, thread_class):
-        web_app.preload_default_model()
+        self.run_lifespan(web_app.app)
 
         thread_class.assert_called_once_with(
             target=web_app._preload_default_model,

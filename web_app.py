@@ -1,8 +1,8 @@
 import gc
-import io
 import json
 import logging
 from pathlib import Path
+from contextlib import asynccontextmanager
 from time import perf_counter
 from threading import Lock, RLock, Thread
 from typing import Literal
@@ -19,8 +19,16 @@ from base_options import MODELS, SYSTEM_PROMPT, render
 
 
 WEB_DIR = Path(__file__).parent / "web"
-app = FastAPI(title="GrowingPEFT Tutor")
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    preload_default_model()
+    yield
+
+
+app = FastAPI(title="GrowingPEFT Tutor", lifespan=lifespan)
 
 
 class ChatMessage(BaseModel):
@@ -177,8 +185,7 @@ class LocalSpeechSynthesizer:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=600) as response:
-                return io.BytesIO(response.read())
+            return urlopen(request, timeout=600)
         except HTTPError as error:
             body = error.read()
             try:
@@ -190,8 +197,8 @@ class LocalSpeechSynthesizer:
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "The local Qwen3-TTS service is unavailable. "
-                    "Start services/tts_service.py with the Python 3.12 environment."
+                    "The local TTS service is unavailable. "
+                    "Start it with start_local_services.bat."
                 ),
             ) from error
 
@@ -251,7 +258,6 @@ def _preload_default_model():
         logger.exception("Failed to preload the default chat model.")
 
 
-@app.on_event("startup")
 def preload_default_model():
     Thread(
         target=_preload_default_model,
@@ -313,7 +319,21 @@ def synthesize(request: SynthesisRequest):
         request.language,
         request.speaker,
     )
-    return StreamingResponse(audio, media_type="audio/wav")
+
+    def stream_audio():
+        try:
+            while True:
+                chunk = audio.read1(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            audio.close()
+
+    return StreamingResponse(
+        stream_audio(),
+        media_type=audio.headers.get_content_type(),
+    )
 
 
 if __name__ == "__main__":
