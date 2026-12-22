@@ -11,7 +11,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -38,6 +38,10 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
+
+
+class SpeechSynthesisRequest(BaseModel):
+    text: str
 
 
 class StartRequest(BaseModel):
@@ -188,8 +192,36 @@ class LocalSpeechRecognizer:
             ) from error
 
 
+class LocalSpeechSynthesizer:
+    SERVICE_URL = "http://127.0.0.1:7863/api/synthesize"
+
+    def synthesize(self, text):
+        request = UrlRequest(
+            self.SERVICE_URL,
+            data=json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=180) as response:
+                return response.read()
+        except HTTPError as error:
+            body = error.read()
+            try:
+                detail = json.loads(body).get("detail", body.decode("utf-8"))
+            except (json.JSONDecodeError, AttributeError):
+                detail = body.decode("utf-8", errors="replace")
+            raise HTTPException(status_code=error.code, detail=detail) from error
+        except (TimeoutError, URLError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail="The local CosyVoice3 service is unavailable. Start services/cosyvoice_service.py.",
+            ) from error
+
+
 runtime = ModelRuntime()
 speech_recognizer = LocalSpeechRecognizer()
+speech_synthesizer = LocalSpeechSynthesizer()
 
 
 def _service_status(url):
@@ -233,6 +265,7 @@ def status():
     result = runtime.status()
     result["speech"] = {
         "asr": _service_status("http://127.0.0.1:7862/health"),
+        "tts": _service_status("http://127.0.0.1:7863/health"),
     }
     return result
 
@@ -261,6 +294,16 @@ def transcribe(audio: UploadFile = File(...)):
         return {"text": speech_recognizer.transcribe(audio_bytes)}
     finally:
         audio.file.close()
+
+
+@app.post("/api/synthesize")
+def synthesize_speech(request: SpeechSynthesisRequest):
+    if not request.text.strip():
+        raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
+    return Response(
+        content=speech_synthesizer.synthesize(request.text),
+        media_type="audio/wav",
+    )
 
 
 if __name__ == "__main__":

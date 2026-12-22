@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from services import asr_service
+from services import asr_service, cosyvoice_service
 import web_app
 
 
@@ -21,6 +21,16 @@ class ModelPreloadingTests(unittest.TestCase):
         thread_class.assert_called_once_with(
             target=asr_service._preload_model,
             name="asr-model-loader",
+            daemon=True,
+        )
+
+    @patch("services.cosyvoice_service.Thread")
+    def test_cosyvoice_startup_starts_model_loader(self, thread_class):
+        self.run_lifespan(cosyvoice_service.app)
+
+        thread_class.assert_called_once_with(
+            target=cosyvoice_service._preload_model,
+            name="cosyvoice-model-loader",
             daemon=True,
         )
 

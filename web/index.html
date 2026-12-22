@@ -61,6 +61,9 @@
     .message { max-width: 82%; padding: 11px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .message.user { align-self: flex-end; color: #fff; background: #315ee8; border-bottom-right-radius: 4px; }
     .message.assistant { align-self: flex-start; background: #eef1f7; border-bottom-left-radius: 4px; }
+    .speech-controls { margin-top: 9px; }
+    .speech-status { display: block; color: #667085; font-size: 13px; }
+    .speech-controls audio { display: block; width: min(320px, 100%); margin-top: 4px; }
     .composer { display: flex; align-items: stretch; gap: 9px; }
     textarea { flex: 1; min-height: 48px; max-height: 150px; resize: vertical; border: 1px solid #d5dbe6; border-radius: 9px; padding: 11px; }
     #mic { min-width: 108px; touch-action: none; user-select: none; }
@@ -81,7 +84,7 @@
     <header>
       <div>
         <h1>GrowingPEFT Local Chat</h1>
-        <div class="subtle">Speech recognition runs locally. Hold the microphone button to speak, then release to send.</div>
+        <div class="subtle">Speech recognition and voice replies run locally. Assistant audio is generated and played automatically.</div>
       </div>
     </header>
 
@@ -118,7 +121,9 @@
     const history = [];
     let modelLoaded = false;
     let modelLoading = true;
-    let speechStatus = { asr: null };
+    let speechStatus = { asr: null, tts: null };
+    const audioObjectUrls = new Set();
+    let currentSpeechAudio = null;
     let busy = false;
     let holdActive = false;
     let audioContext = null;
@@ -161,8 +166,117 @@
       const content = document.createElement("div");
       content.textContent = text;
       bubble.append(content);
+      let speechControls = null;
+      let speechStatusElement = null;
+      if (role === "assistant") {
+        speechControls = document.createElement("div");
+        speechControls.className = "speech-controls";
+        speechStatusElement = document.createElement("span");
+        speechStatusElement.className = "speech-status";
+        speechStatusElement.setAttribute("role", "status");
+        speechStatusElement.textContent = "Preparing voice reply…";
+        speechControls.append(speechStatusElement);
+        bubble.append(speechControls);
+      }
       chat.append(bubble);
+      updateControls();
       scrollChat();
+      if (speechControls) {
+        void generateSpeech(text, speechControls, speechStatusElement);
+      }
+    }
+
+    async function waitForTtsReady(statusElement) {
+      const deadline = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < deadline) {
+        const service = speechStatus.tts;
+        if (service?.ready) return;
+        if (service?.available && service.error) {
+          throw new Error(service.error);
+        }
+
+        if (service?.warming_up) {
+          statusElement.textContent = "CosyVoice is warming up…";
+        } else if (service?.loading) {
+          statusElement.textContent = "Loading CosyVoice…";
+        } else {
+          statusElement.textContent = "Waiting for CosyVoice service…";
+        }
+
+        const data = await request("/api/status");
+        speechStatus = data.speech || speechStatus;
+        updateControls();
+        if (speechStatus.tts?.ready) return;
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+      }
+      throw new Error("CosyVoice did not become ready within five minutes.");
+    }
+
+    async function generateSpeech(text, controls, statusElement) {
+      try {
+        await waitForTtsReady(statusElement);
+        statusElement.textContent = "Generating voice reply…";
+        const response = await fetch("/api/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text })
+        });
+        if (!response.ok) {
+          let message = `Speech generation failed (${response.status})`;
+          if (response.headers.get("content-type")?.includes("application/json")) {
+            const data = await response.json();
+            message = data.detail || message;
+          }
+          throw new Error(message);
+        }
+
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("CosyVoice returned an empty audio file.");
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.autoplay = true;
+        audio.preload = "auto";
+        audio.setAttribute("aria-label", "Assistant voice reply");
+        audio.src = URL.createObjectURL(blob);
+        audioObjectUrls.add(audio.src);
+        audio.addEventListener("play", () => {
+          if (currentSpeechAudio && currentSpeechAudio !== audio) {
+            currentSpeechAudio.pause();
+          }
+          currentSpeechAudio = audio;
+        });
+        audio.addEventListener("playing", () => {
+          statusElement.textContent = "Playing voice reply…";
+        });
+        audio.addEventListener("ended", () => {
+          statusElement.textContent = "Playback finished.";
+        });
+        audio.addEventListener("error", () => {
+          statusElement.textContent = "Audio is ready, but playback failed. Use the player controls to retry.";
+        });
+        controls.append(audio);
+        statusElement.textContent = "Audio generated; starting playback…";
+        try {
+          await audio.play();
+        } catch (error) {
+          if (error.name === "NotAllowedError") {
+            statusElement.textContent = "Audio generated; browser blocked autoplay. Press play below.";
+          } else {
+            statusElement.textContent = `Audio generated, but playback failed: ${error.message}`;
+          }
+        }
+      } catch (error) {
+        statusElement.textContent = `Speech generation failed: ${error.message}`;
+        const retryButton = document.createElement("button");
+        retryButton.type = "button";
+        retryButton.textContent = "Retry speech";
+        retryButton.addEventListener("click", () => {
+          retryButton.remove();
+          statusElement.textContent = "Retrying voice reply…";
+          void generateSpeech(text, controls, statusElement);
+        });
+        controls.append(retryButton);
+      }
     }
 
     function toWav(samples, sampleRate) {
@@ -403,7 +517,7 @@
         const intro = chat.querySelector(".subtle");
         if (intro) {
           intro.textContent = modelLoaded
-            ? "Type a message or hold the microphone button to speak."
+            ? "Type a message or hold the microphone button to speak. Assistant replies play automatically."
             : "Chat will be available when the chat model is ready.";
         }
         if (!busy) {
@@ -414,7 +528,10 @@
           } else if (!modelLoaded) {
             statusText.textContent = "Model is stopped";
           } else {
-            const speechServices = [{ name: "asr", label: "ASR" }];
+            const speechServices = [
+              { name: "asr", label: "ASR", isReady: service => service?.model_loaded },
+              { name: "tts", label: "CosyVoice", isReady: service => service?.ready }
+            ];
             const failed = speechServices
               .filter(({ name }) => speechStatus[name]?.error && speechStatus[name]?.available !== false)
               .map(({ name, label }) => `${label} failed: ${speechStatus[name].error}`);
@@ -422,7 +539,7 @@
               .filter(({ name }) => speechStatus[name]?.available === false)
               .map(({ label }) => label);
             const pending = speechServices
-              .filter(({ name }) => !speechStatus[name]?.model_loaded && !speechStatus[name]?.error)
+              .filter(({ name, isReady }) => !isReady(speechStatus[name]) && !speechStatus[name]?.error)
               .map(({ label }) => label);
             if (failed.length) {
               statusText.textContent = `Model is ready to chat; ${failed.join(", ")}`;
@@ -442,6 +559,10 @@
         window.setTimeout(refreshStatus, 5000);
       }
     }
+
+    window.addEventListener("pagehide", () => {
+      for (const url of audioObjectUrls) URL.revokeObjectURL(url);
+    });
 
     updateControls();
     refreshStatus();
