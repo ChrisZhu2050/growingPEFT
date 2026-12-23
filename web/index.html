@@ -124,6 +124,9 @@
     let speechStatus = { asr: null, tts: null };
     const audioObjectUrls = new Set();
     let currentSpeechAudio = null;
+    let speechAudioContext = null;
+    let speechPlaybackEnd = 0;
+    const speechPlaybackSources = new Set();
     let busy = false;
     let holdActive = false;
     let audioContext = null;
@@ -153,6 +156,75 @@
       busy = value;
       if (message) statusText.textContent = message;
       updateControls();
+    }
+
+    function prepareSpeechAudio() {
+      if (!window.AudioContext) return;
+      try {
+        speechAudioContext ||= new AudioContext();
+        if (speechAudioContext.state === "suspended") {
+          void speechAudioContext.resume().catch(() => {});
+        }
+      } catch {
+        speechAudioContext = null;
+      }
+    }
+
+    function stopSpeechPlayback() {
+      for (const source of speechPlaybackSources) {
+        try {
+          source.stop();
+        } catch {
+          // The source may have already finished.
+        }
+      }
+      speechPlaybackSources.clear();
+      speechPlaybackEnd = 0;
+    }
+
+    function queuePcmAudio(context, bytes, sampleRate) {
+      const sampleCount = bytes.byteLength / 2;
+      if (!sampleCount) return;
+
+      const audioBuffer = context.createBuffer(1, sampleCount, sampleRate);
+      const channel = audioBuffer.getChannelData(0);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let index = 0; index < sampleCount; index++) {
+        channel[index] = view.getInt16(index * 2, true) / 32768;
+      }
+
+      const source = context.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(context.destination);
+      speechPlaybackSources.add(source);
+      source.addEventListener("ended", () => speechPlaybackSources.delete(source), { once: true });
+      const startAt = Math.max(context.currentTime, speechPlaybackEnd);
+      speechPlaybackEnd = startAt + audioBuffer.duration;
+      source.start(startAt);
+    }
+
+    function pcm16WavHeader(dataLength, sampleRate) {
+      const buffer = new ArrayBuffer(44);
+      const view = new DataView(buffer);
+      const writeText = (offset, text) => {
+        for (let index = 0; index < text.length; index++) {
+          view.setUint8(offset + index, text.charCodeAt(index));
+        }
+      };
+      writeText(0, "RIFF");
+      view.setUint32(4, 36 + dataLength, true);
+      writeText(8, "WAVE");
+      writeText(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeText(36, "data");
+      view.setUint32(40, dataLength, true);
+      return buffer;
     }
 
     function scrollChat() {
@@ -215,8 +287,8 @@
     async function generateSpeech(text, controls, statusElement) {
       try {
         await waitForTtsReady(statusElement);
-        statusElement.textContent = "Generating voice reply…";
-        const response = await fetch("/api/synthesize", {
+        statusElement.textContent = "Starting streamed voice reply…";
+        const response = await fetch("/api/synthesize/stream", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text })
@@ -230,41 +302,92 @@
           throw new Error(message);
         }
 
-        const blob = await response.blob();
-        if (!blob.size) throw new Error("CosyVoice returned an empty audio file.");
+        if (!response.body) throw new Error("The browser does not support streamed audio responses.");
+        if (response.headers.get("X-Audio-Format") !== "pcm_s16le") {
+          throw new Error("CosyVoice returned an unsupported streamed audio format.");
+        }
+        const sampleRate = Number(response.headers.get("X-Audio-Sample-Rate"));
+        if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+          throw new Error("CosyVoice returned an invalid audio sample rate.");
+        }
+
+        stopSpeechPlayback();
+        prepareSpeechAudio();
+        let canPlayLive = Boolean(speechAudioContext);
+        if (canPlayLive && speechAudioContext.state === "suspended") {
+          try {
+            await speechAudioContext.resume();
+          } catch {
+            canPlayLive = false;
+          }
+        }
+        canPlayLive = canPlayLive && speechAudioContext.state === "running";
+
+        const reader = response.body.getReader();
+        const audioParts = [];
+        let totalBytes = 0;
+        let pendingByte = null;
+        let receivedAudio = false;
+        let playbackAnnounced = false;
+        statusElement.textContent = canPlayLive
+          ? "Waiting for the first audio chunk…"
+          : "Receiving streamed voice reply; browser may require a click to play.";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value?.length) continue;
+
+          const part = value.slice();
+          audioParts.push(part);
+          totalBytes += part.byteLength;
+          let pcmBytes = part;
+          if (pendingByte !== null) {
+            pcmBytes = new Uint8Array(part.byteLength + 1);
+            pcmBytes[0] = pendingByte;
+            pcmBytes.set(part, 1);
+            pendingByte = null;
+          }
+          if (pcmBytes.byteLength % 2 !== 0) {
+            pendingByte = pcmBytes[pcmBytes.byteLength - 1];
+            pcmBytes = pcmBytes.subarray(0, pcmBytes.byteLength - 1);
+          }
+          if (pcmBytes.byteLength) {
+            receivedAudio = true;
+            if (canPlayLive) {
+              queuePcmAudio(speechAudioContext, pcmBytes, sampleRate);
+              if (!playbackAnnounced) {
+                playbackAnnounced = true;
+                statusElement.textContent = "Playing streamed voice reply…";
+              }
+            }
+          }
+        }
+
+        if (pendingByte !== null) throw new Error("The streamed audio ended mid-sample.");
+        if (!receivedAudio) throw new Error("CosyVoice returned no audio.");
+
+        const wavParts = [
+          pcm16WavHeader(totalBytes, sampleRate),
+          ...audioParts
+        ];
         const audio = document.createElement("audio");
         audio.controls = true;
-        audio.autoplay = true;
-        audio.preload = "auto";
+        audio.preload = "metadata";
         audio.setAttribute("aria-label", "Assistant voice reply");
-        audio.src = URL.createObjectURL(blob);
+        audio.src = URL.createObjectURL(new Blob(wavParts, { type: "audio/wav" }));
         audioObjectUrls.add(audio.src);
         audio.addEventListener("play", () => {
           if (currentSpeechAudio && currentSpeechAudio !== audio) {
             currentSpeechAudio.pause();
           }
+          stopSpeechPlayback();
           currentSpeechAudio = audio;
         });
-        audio.addEventListener("playing", () => {
-          statusElement.textContent = "Playing voice reply…";
-        });
-        audio.addEventListener("ended", () => {
-          statusElement.textContent = "Playback finished.";
-        });
-        audio.addEventListener("error", () => {
-          statusElement.textContent = "Audio is ready, but playback failed. Use the player controls to retry.";
-        });
         controls.append(audio);
-        statusElement.textContent = "Audio generated; starting playback…";
-        try {
-          await audio.play();
-        } catch (error) {
-          if (error.name === "NotAllowedError") {
-            statusElement.textContent = "Audio generated; browser blocked autoplay. Press play below.";
-          } else {
-            statusElement.textContent = `Audio generated, but playback failed: ${error.message}`;
-          }
-        }
+        statusElement.textContent = canPlayLive
+          ? "Stream complete; use the player below to replay."
+          : "Stream complete; press play below to hear the reply.";
       } catch (error) {
         statusElement.textContent = `Speech generation failed: ${error.message}`;
         const retryButton = document.createElement("button");
@@ -350,6 +473,7 @@
     async function sendText(text) {
       const content = text.trim();
       if (!content || !modelLoaded || busy) return;
+      prepareSpeechAudio();
       history.push({ role: "user", content });
       addMessage("user", content);
       input.value = "";

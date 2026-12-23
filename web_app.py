@@ -11,7 +11,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -194,6 +194,7 @@ class LocalSpeechRecognizer:
 
 class LocalSpeechSynthesizer:
     SERVICE_URL = "http://127.0.0.1:7863/api/synthesize"
+    STREAM_SERVICE_URL = "http://127.0.0.1:7863/api/synthesize/stream"
 
     def synthesize(self, text):
         request = UrlRequest(
@@ -217,6 +218,47 @@ class LocalSpeechSynthesizer:
                 status_code=503,
                 detail="The local CosyVoice3 service is unavailable. Start services/cosyvoice_service.py.",
             ) from error
+
+    def stream(self, text):
+        request = UrlRequest(
+            self.STREAM_SERVICE_URL,
+            data=json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            response = urlopen(request, timeout=180)
+        except HTTPError as error:
+            body = error.read()
+            try:
+                detail = json.loads(body).get("detail", body.decode("utf-8"))
+            except (json.JSONDecodeError, AttributeError):
+                detail = body.decode("utf-8", errors="replace")
+            raise HTTPException(status_code=error.code, detail=detail) from error
+        except (TimeoutError, URLError) as error:
+            raise HTTPException(
+                status_code=503,
+                detail="The local CosyVoice3 service is unavailable. Start services/cosyvoice_service.py.",
+            ) from error
+
+        sample_rate = response.headers.get("X-Audio-Sample-Rate", "24000")
+
+        def iter_chunks():
+            try:
+                with response:
+                    read_chunk = getattr(response, "read1", response.read)
+                    while True:
+                        chunk = read_chunk(8192)
+                        if not chunk:
+                            break
+                        yield chunk
+            except (TimeoutError, URLError) as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail="The local CosyVoice3 audio stream was interrupted.",
+                ) from error
+
+        return iter_chunks(), sample_rate
 
 
 runtime = ModelRuntime()
@@ -303,6 +345,23 @@ def synthesize_speech(request: SpeechSynthesisRequest):
     return Response(
         content=speech_synthesizer.synthesize(request.text),
         media_type="audio/wav",
+    )
+
+
+@app.post("/api/synthesize/stream")
+def synthesize_speech_stream(request: SpeechSynthesisRequest):
+    if not request.text.strip():
+        raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
+    chunks, sample_rate = speech_synthesizer.stream(request.text)
+    return StreamingResponse(
+        chunks,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "X-Audio-Sample-Rate": str(sample_rate),
+            "X-Audio-Format": "pcm_s16le",
+        },
     )
 
 

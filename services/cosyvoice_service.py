@@ -8,13 +8,14 @@ from threading import Lock, Thread
 from time import perf_counter
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EXPERIMENT_ROOT = PROJECT_ROOT.parent / "cosyvoice-experiment"
 MODEL_NAME = "Fun-CosyVoice3-0.5B-2512"
+_ZERO_SHOT_SPK_ID = "growingpeft-default-prompt"
 PROMPT_TEXT = (
     "You are a helpful assistant.<|endofprompt|>"
     "\u5e0c\u671b\u4f60\u4ee5\u540e\u80fd\u591f\u505a\u7684\u6bd4\u6211\u8fd8\u597d\u5466\u3002"
@@ -101,6 +102,11 @@ class CosyVoiceSynthesizer:
             started_at = perf_counter()
             try:
                 model, soundfile, torch = self._initialize_model()
+                model.add_zero_shot_spk(
+                    PROMPT_TEXT,
+                    str(self._prompt_wav_path()),
+                    _ZERO_SHOT_SPK_ID,
+                )
                 with self._status_lock:
                     self._warming_up = True
 
@@ -108,6 +114,7 @@ class CosyVoiceSynthesizer:
                     WARMUP_TEXT,
                     PROMPT_TEXT,
                     str(self._prompt_wav_path()),
+                    zero_shot_spk_id=_ZERO_SHOT_SPK_ID,
                     stream=False,
                     text_frontend=False,
                 ):
@@ -158,6 +165,7 @@ class CosyVoiceSynthesizer:
                     text.strip(),
                     PROMPT_TEXT,
                     str(self._prompt_wav_path()),
+                    zero_shot_spk_id=_ZERO_SHOT_SPK_ID,
                     stream=False,
                     text_frontend=False,
                 )
@@ -178,6 +186,74 @@ class CosyVoiceSynthesizer:
                 subtype="PCM_16",
             )
             return buffer.getvalue()
+
+    def stream(self, text):
+        if not text.strip():
+            raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
+
+        with self._status_lock:
+            model = self._model
+            load_error = self._load_error
+            loading = self._loading
+
+        if model is None:
+            if load_error:
+                detail = f"CosyVoice3 failed to load: {load_error}"
+            elif loading:
+                detail = "CosyVoice3 is still loading and warming up."
+            else:
+                detail = "CosyVoice3 is not ready."
+            raise HTTPException(status_code=503, detail=detail)
+
+        return self._stream_audio(model, text.strip()), model.sample_rate
+
+    def _stream_audio(self, model, text):
+        with self._generation_lock:
+            started_at = perf_counter()
+            first_chunk_at = None
+            chunk_count = 0
+            try:
+                for output in model.inference_zero_shot(
+                    text,
+                    PROMPT_TEXT,
+                    str(self._prompt_wav_path()),
+                    zero_shot_spk_id=_ZERO_SHOT_SPK_ID,
+                    stream=True,
+                    text_frontend=False,
+                ):
+                    speech = (
+                        output["tts_speech"]
+                        .squeeze(0)
+                        .detach()
+                        .cpu()
+                        .clamp(-1.0, 1.0)
+                        .mul(32767)
+                        .to(dtype=self._torch.int16)
+                        .numpy()
+                    )
+                    pcm_chunk = speech.astype("<i2", copy=False).tobytes()
+                    if not pcm_chunk:
+                        continue
+
+                    if first_chunk_at is None:
+                        first_chunk_at = perf_counter()
+                        logger.info(
+                            "CosyVoice first audio chunk ready in %.2fs",
+                            first_chunk_at - started_at,
+                        )
+                    chunk_count += 1
+                    yield pcm_chunk
+
+                if chunk_count == 0:
+                    raise RuntimeError("CosyVoice returned no audio.")
+                logger.info(
+                    "CosyVoice streamed %d audio chunks in %.2fs",
+                    chunk_count,
+                    perf_counter() - started_at,
+                )
+            except Exception:
+                logger.exception("CosyVoice streaming synthesis failed.")
+                raise
 
     def _initialize_model(self):
         experiment_root = Path(
@@ -246,6 +322,21 @@ def synthesize(request: SynthesisRequest):
         content=audio,
         media_type="audio/wav",
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/synthesize/stream")
+def synthesize_stream(request: SynthesisRequest):
+    chunks, sample_rate = speech_synthesizer.stream(request.text)
+    return StreamingResponse(
+        chunks,
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "X-Audio-Sample-Rate": str(sample_rate),
+            "X-Audio-Format": "pcm_s16le",
+        },
     )
 
 

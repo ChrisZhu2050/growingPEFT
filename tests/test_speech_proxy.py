@@ -8,6 +8,9 @@ from fastapi import HTTPException
 
 from services.cosyvoice_service import (
     CosyVoiceSynthesizer,
+    PROMPT_TEXT,
+    WARMUP_TEXT,
+    _ZERO_SHOT_SPK_ID,
     _local_wetext_cache,
     _tensorrt_enabled,
 )
@@ -65,6 +68,35 @@ class LocalSpeechSynthesizerTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 503)
         self.assertEqual(error.exception.detail, "still warming up")
 
+    @patch("web_app.urlopen")
+    def test_forwards_audio_chunks_from_streaming_service(self, urlopen):
+        response = MagicMock()
+        response.headers.get.return_value = "24000"
+        response.read1.side_effect = [b"first", b"second", b""]
+        urlopen.return_value = response
+
+        chunks, sample_rate = web_app.LocalSpeechSynthesizer().stream("Hello")
+
+        self.assertEqual(sample_rate, "24000")
+        self.assertEqual(list(chunks), [b"first", b"second"])
+        request = urlopen.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "http://127.0.0.1:7863/api/synthesize/stream",
+        )
+        self.assertEqual(json.loads(request.data), {"text": "Hello"})
+
+    @patch.object(web_app.speech_synthesizer, "stream", return_value=(iter([b"pcm"]), 24000))
+    def test_streaming_synthesis_endpoint_returns_pcm_stream(self, stream):
+        response = web_app.synthesize_speech_stream(
+            web_app.SpeechSynthesisRequest(text="Hello")
+        )
+
+        self.assertEqual(response.media_type, "application/octet-stream")
+        self.assertEqual(response.headers["x-audio-sample-rate"], "24000")
+        self.assertEqual(response.headers["x-audio-format"], "pcm_s16le")
+        stream.assert_called_once_with("Hello")
+
 
 class CosyVoiceRuntimeTests(unittest.TestCase):
     def test_wetext_uses_local_model_cache_and_restores_downloader(self):
@@ -120,6 +152,63 @@ class CosyVoiceRuntimeTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 503)
         self.assertIn("still loading", error.exception.detail)
+
+    def test_runtime_caches_reference_audio_for_warmup_and_synthesis(self):
+        runtime = CosyVoiceSynthesizer()
+        model = MagicMock()
+        model.sample_rate = 24000
+        model.inference_zero_shot.side_effect = [
+            iter([]),
+            iter([{"tts_speech": object()}]),
+        ]
+        soundfile = MagicMock()
+        torch = MagicMock()
+        torch.cuda.is_available.return_value = False
+        torch.cat.return_value.squeeze.return_value.numpy.return_value = [0.0]
+        prompt_path = "prompt.wav"
+
+        with (
+            patch.object(runtime, "_initialize_model", return_value=(model, soundfile, torch)),
+            patch.object(runtime, "_prompt_wav_path", return_value=prompt_path),
+        ):
+            runtime.load()
+            runtime.synthesize("Hello")
+
+        model.add_zero_shot_spk.assert_called_once_with(
+            PROMPT_TEXT,
+            prompt_path,
+            _ZERO_SHOT_SPK_ID,
+        )
+        self.assertEqual(model.inference_zero_shot.call_count, 2)
+        expected_texts = (WARMUP_TEXT, "Hello")
+        for call, text in zip(model.inference_zero_shot.call_args_list, expected_texts):
+            self.assertEqual(call.args, (text, PROMPT_TEXT, prompt_path))
+            self.assertEqual(call.kwargs["zero_shot_spk_id"], _ZERO_SHOT_SPK_ID)
+
+    def test_runtime_streams_pcm16_chunks_from_cosyvoice(self):
+        runtime = CosyVoiceSynthesizer()
+        model = MagicMock()
+        model.sample_rate = 24000
+        model.inference_zero_shot.return_value = iter([
+            {"tts_speech": web_app.torch.tensor([[0.5, -0.5]])},
+        ])
+        runtime._model = model
+        runtime._torch = web_app.torch
+
+        with patch.object(runtime, "_prompt_wav_path", return_value="prompt.wav"):
+            chunks, sample_rate = runtime.stream("Hello")
+            pcm_chunks = list(chunks)
+
+        self.assertEqual(sample_rate, 24000)
+        self.assertEqual(pcm_chunks, [b"\xff\x3f\x01\xc0"])
+        model.inference_zero_shot.assert_called_once_with(
+            "Hello",
+            PROMPT_TEXT,
+            "prompt.wav",
+            zero_shot_spk_id=_ZERO_SHOT_SPK_ID,
+            stream=True,
+            text_frontend=False,
+        )
 
 
 if __name__ == "__main__":
