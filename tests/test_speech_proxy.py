@@ -1,11 +1,16 @@
 import io
 import json
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
-from services.cosyvoice_service import CosyVoiceSynthesizer
+from services.cosyvoice_service import (
+    CosyVoiceSynthesizer,
+    _local_wetext_cache,
+    _tensorrt_enabled,
+)
 import web_app
 
 
@@ -62,6 +67,30 @@ class LocalSpeechSynthesizerTests(unittest.TestCase):
 
 
 class CosyVoiceRuntimeTests(unittest.TestCase):
+    def test_wetext_uses_local_model_cache_and_restores_downloader(self):
+        wetext_module = MagicMock()
+        original_download = MagicMock(return_value="cached-model")
+        wetext_module.snapshot_download = original_download
+
+        with _local_wetext_cache(wetext_module):
+            self.assertEqual(
+                wetext_module.snapshot_download("pengzhendong/wetext"),
+                "cached-model",
+            )
+
+        original_download.assert_called_once_with(
+            "pengzhendong/wetext",
+            local_files_only=True,
+        )
+        self.assertIs(wetext_module.snapshot_download, original_download)
+
+    def test_tensorrt_is_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_tensorrt_enabled())
+
+        with patch.dict(os.environ, {"COSYVOICE_LOAD_TRT": "1"}, clear=True):
+            self.assertTrue(_tensorrt_enabled())
+
     def test_runtime_reports_not_ready_before_model_load(self):
         runtime = CosyVoiceSynthesizer()
 

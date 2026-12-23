@@ -2,7 +2,7 @@ import io
 import logging
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import Lock, Thread
 from time import perf_counter
@@ -24,6 +24,32 @@ WARMUP_TEXT = (
     "\u5b8c\u6210\u540e\u4f1a\u4e22\u5f03\u8fd9\u6bb5\u97f3\u9891\u5e76\u8ba9\u6a21\u578b\u4fdd\u6301\u5c31\u7eea\u3002"
 )
 logger = logging.getLogger(__name__)
+
+
+def _tensorrt_enabled():
+    return os.environ.get("COSYVOICE_LOAD_TRT", "0").strip() == "1"
+
+
+@contextmanager
+def _local_wetext_cache(wetext_module=None):
+    if wetext_module is None:
+        try:
+            import wetext.wetext as wetext_module
+        except ImportError:
+            yield
+            return
+
+    snapshot_download = wetext_module.snapshot_download
+
+    def download_cached(*args, **kwargs):
+        kwargs["local_files_only"] = True
+        return snapshot_download(*args, **kwargs)
+
+    wetext_module.snapshot_download = download_cached
+    try:
+        yield
+    finally:
+        wetext_module.snapshot_download = snapshot_download
 
 
 @asynccontextmanager
@@ -189,10 +215,12 @@ class CosyVoiceSynthesizer:
 
         from cosyvoice.cli.cosyvoice import AutoModel
 
-        model = AutoModel(
-            model_dir=str(model_dir),
-            fp16=torch.cuda.is_available(),
-        )
+        with _local_wetext_cache():
+            model = AutoModel(
+                model_dir=str(model_dir),
+                fp16=torch.cuda.is_available(),
+                load_trt=_tensorrt_enabled(),
+            )
         return model, soundfile, torch
 
     @staticmethod

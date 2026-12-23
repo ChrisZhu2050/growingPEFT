@@ -12,6 +12,28 @@ py -3.15 -m pip install -r requirements-ui.txt
 
 Run [start_local_services.bat](./start_local_services.bat) from File Explorer or PowerShell to start the ASR service, CosyVoice service, and web app in separate windows. The CosyVoice service uses the Python 3.10 environment and model under the sibling `cosyvoice-experiment` directory; the ASR service and web app use Python 3.15. Then open http://127.0.0.1:7860. Press Ctrl+C in each window to stop its service.
 
+CosyVoice3 can optionally use TensorRT to accelerate its flow decoder. Install the matching CUDA 12 runtime into the CosyVoice environment to enable it:
+
+```powershell
+uv pip install --python ..\cosyvoice-experiment\.venv\Scripts\python.exe `
+  --index-url https://pypi.org/simple `
+  --extra-index-url https://pypi.nvidia.com `
+  "tensorrt-cu12==10.13.3.9"
+```
+
+The Windows runtime wheel is about 1.5 GB and is served by NVIDIA's package index; common PyPI mirrors checked do not contain this wheel. When enabled, CosyVoice builds and saves a GPU-specific TensorRT engine from the model's existing ONNX file on first startup.
+
+TensorRT is disabled by default. To enable it, set the variable in PowerShell before launching the batch file:
+
+```powershell
+$env:COSYVOICE_LOAD_TRT = "1"
+.\start_local_services.bat
+```
+
+In a five-run comparison on an RTX 5060 Ti, median RTF was 0.560 with TensorRT and 0.542 without it, so it remains opt-in.
+
+CosyVoice only looks for optional WeText assets in the local ModelScope cache; if they are missing, it falls back without contacting ModelScope.
+
 Open http://127.0.0.1:7860. The first launch requires an internet connection to download the chat or ASR model files and can take several minutes. The ASR service loads the local Qwen3-ASR-0.6B model during startup through Transformers' native integration and selects Chinese or English automatically. Its health endpoint is http://127.0.0.1:7862/health. The CosyVoice health endpoint is http://127.0.0.1:7863/health.
 
 Hold **Hold to Speak** and speak into the microphone. Release the button to transcribe and send your message. The browser must have permission to access the microphone. Assistant replies are automatically synthesized and played locally by CosyVoice3 with the bundled reference voice. If the browser blocks autoplay, use the audio player shown below the reply. The web app and local model services listen only on `127.0.0.1`.
