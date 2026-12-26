@@ -10,16 +10,20 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
 import torch
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from base_options import MODELS, SYSTEM_PROMPT, render
+from services.base_options import MODELS, SYSTEM_PROMPT, render
 
 
 WEB_DIR = Path(__file__).parent / "web"
 logger = logging.getLogger(__name__)
+
+
+def _trace_id_or_default(trace_id):
+    return trace_id if isinstance(trace_id, str) and trace_id else "-"
 
 
 @asynccontextmanager
@@ -42,6 +46,7 @@ class ChatRequest(BaseModel):
 
 class SpeechSynthesisRequest(BaseModel):
     text: str
+    voice_id: str | None = None
 
 
 class StartRequest(BaseModel):
@@ -123,13 +128,16 @@ class ModelRuntime:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    def generate(self, history):
+    def generate(self, history, trace_id="-"):
+        request_started_at = perf_counter()
         with self._lock:
+            lock_acquired_at = perf_counter()
             if self._model is None or self._tokenizer is None:
                 raise HTTPException(status_code=409, detail="Start the model first.")
             if not history or history[-1].role != "user":
                 raise HTTPException(status_code=400, detail="Send a user message first.")
 
+            render_started_at = perf_counter()
             messages = [{
                 "role": "system",
                 "content": (
@@ -144,8 +152,15 @@ class ModelRuntime:
                 for message in history
             )
             prompt = render(self._tokenizer, messages, enable_thinking=False)
+            render_ms = (perf_counter() - render_started_at) * 1000
+
+            tokenize_started_at = perf_counter()
             encoded = self._tokenizer(prompt, return_tensors="pt").to(self._model.device)
-            started_at = perf_counter()
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            tokenize_ms = (perf_counter() - tokenize_started_at) * 1000
+
+            generation_started_at = perf_counter()
             with torch.inference_mode():
                 output = self._model.generate(
                     **encoded,
@@ -153,31 +168,58 @@ class ModelRuntime:
                     do_sample=False,
                     pad_token_id=self._tokenizer.eos_token_id,
                 )
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            generation_ms = (perf_counter() - generation_started_at) * 1000
+
+            decode_started_at = perf_counter()
             generated = output[0][encoded.input_ids.shape[1]:]
-            elapsed = perf_counter() - started_at
+            reply = self._tokenizer.decode(generated, skip_special_tokens=True).strip()
+            decode_ms = (perf_counter() - decode_started_at) * 1000
             token_count = generated.shape[0]
             logger.info(
-                "Chat generation: %d tokens in %.2fs (%.1f tokens/s)",
+                "Chat trace=%s history_messages=%d prompt_tokens=%d output_tokens=%d "
+                "queue_ms=%.1f render_ms=%.1f tokenize_ms=%.1f generate_ms=%.1f "
+                "decode_ms=%.1f total_ms=%.1f tokens_per_second=%.1f",
+                trace_id,
+                len(history),
+                encoded.input_ids.shape[1],
                 token_count,
-                elapsed,
-                token_count / elapsed if elapsed else 0,
+                (lock_acquired_at - request_started_at) * 1000,
+                render_ms,
+                tokenize_ms,
+                generation_ms,
+                decode_ms,
+                (perf_counter() - request_started_at) * 1000,
+                token_count / (generation_ms / 1000) if generation_ms else 0,
             )
-            return self._tokenizer.decode(generated, skip_special_tokens=True).strip()
+            return reply
 
 
 class LocalSpeechRecognizer:
     SERVICE_URL = "http://127.0.0.1:7862/api/transcribe"
 
-    def transcribe(self, audio_bytes):
+    def transcribe(self, audio_bytes, trace_id=None):
+        started_at = perf_counter()
+        headers = {"Content-Type": "audio/wav"}
+        if trace_id:
+            headers["X-Trace-ID"] = trace_id
         request = UrlRequest(
             self.SERVICE_URL,
             data=audio_bytes,
-            headers={"Content-Type": "audio/wav"},
+            headers=headers,
             method="POST",
         )
         try:
             with urlopen(request, timeout=600) as response:
-                return json.loads(response.read())["text"]
+                transcript = json.loads(response.read())["text"]
+            logger.info(
+                "ASR proxy trace=%s wav_bytes=%d elapsed_ms=%.1f",
+                trace_id or "-",
+                len(audio_bytes),
+                (perf_counter() - started_at) * 1000,
+            )
+            return transcript
         except HTTPError as error:
             body = error.read()
             try:
@@ -196,16 +238,31 @@ class LocalSpeechSynthesizer:
     SERVICE_URL = "http://127.0.0.1:7863/api/synthesize"
     STREAM_SERVICE_URL = "http://127.0.0.1:7863/api/synthesize/stream"
 
-    def synthesize(self, text):
+    def synthesize(self, text, trace_id=None, voice_id=None):
+        started_at = perf_counter()
+        headers = {"Content-Type": "application/json"}
+        if trace_id:
+            headers["X-Trace-ID"] = trace_id
+        payload = {"text": text}
+        if voice_id:
+            payload["voice_id"] = voice_id
         request = UrlRequest(
             self.SERVICE_URL,
-            data=json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
             method="POST",
         )
         try:
             with urlopen(request, timeout=180) as response:
-                return response.read()
+                audio = response.read()
+            logger.info(
+                "TTS proxy trace=%s text_chars=%d wav_bytes=%d elapsed_ms=%.1f",
+                trace_id or "-",
+                len(text),
+                len(audio),
+                (perf_counter() - started_at) * 1000,
+            )
+            return audio
         except HTTPError as error:
             body = error.read()
             try:
@@ -216,13 +273,16 @@ class LocalSpeechSynthesizer:
         except (TimeoutError, URLError) as error:
             raise HTTPException(
                 status_code=503,
-                detail="The local CosyVoice3 service is unavailable. Start services/cosyvoice_service.py.",
+                detail="The selected local TTS service is unavailable. Start it with start_local_services.bat.",
             ) from error
 
-    def stream(self, text):
+    def stream(self, text, voice_id=None):
+        payload = {"text": text}
+        if voice_id:
+            payload["voice_id"] = voice_id
         request = UrlRequest(
             self.STREAM_SERVICE_URL,
-            data=json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -238,7 +298,7 @@ class LocalSpeechSynthesizer:
         except (TimeoutError, URLError) as error:
             raise HTTPException(
                 status_code=503,
-                detail="The local CosyVoice3 service is unavailable. Start services/cosyvoice_service.py.",
+                detail="The selected local TTS service is unavailable. Start it with start_local_services.bat.",
             ) from error
 
         sample_rate = response.headers.get("X-Audio-Sample-Rate", "24000")
@@ -255,7 +315,7 @@ class LocalSpeechSynthesizer:
             except (TimeoutError, URLError) as error:
                 raise HTTPException(
                     status_code=503,
-                    detail="The local CosyVoice3 audio stream was interrupted.",
+                    detail="The local TTS audio stream was interrupted.",
                 ) from error
 
         return iter_chunks(), sample_rate
@@ -323,27 +383,56 @@ def stop_model():
 
 
 @app.post("/api/chat")
-def chat(request: ChatRequest):
-    return {"reply": runtime.generate(request.messages)}
+def chat(
+    request: ChatRequest,
+    trace_id: str = Header(default="-", alias="X-Trace-ID"),
+):
+    return {
+        "reply": runtime.generate(
+            request.messages,
+            _trace_id_or_default(trace_id),
+        )
+    }
 
 
 @app.post("/api/transcribe")
-def transcribe(audio: UploadFile = File(...)):
+def transcribe(
+    audio: UploadFile = File(...),
+    trace_id: str = Header(default="-", alias="X-Trace-ID"),
+):
+    trace_id = _trace_id_or_default(trace_id)
+    started_at = perf_counter()
     try:
+        audio_read_started_at = perf_counter()
         audio_bytes = audio.file.read()
+        audio_read_ms = (perf_counter() - audio_read_started_at) * 1000
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="No audio was recorded.")
-        return {"text": speech_recognizer.transcribe(audio_bytes)}
+        transcript = speech_recognizer.transcribe(audio_bytes, trace_id)
+        logger.info(
+            "ASR web trace=%s upload_read_ms=%.1f total_ms=%.1f",
+            trace_id,
+            audio_read_ms,
+            (perf_counter() - started_at) * 1000,
+        )
+        return {"text": transcript}
     finally:
         audio.file.close()
 
 
 @app.post("/api/synthesize")
-def synthesize_speech(request: SpeechSynthesisRequest):
+def synthesize_speech(
+    request: SpeechSynthesisRequest,
+    trace_id: str = Header(default="-", alias="X-Trace-ID"),
+):
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
     return Response(
-        content=speech_synthesizer.synthesize(request.text),
+        content=speech_synthesizer.synthesize(
+            request.text,
+            _trace_id_or_default(trace_id),
+            request.voice_id,
+        ),
         media_type="audio/wav",
     )
 
@@ -352,7 +441,10 @@ def synthesize_speech(request: SpeechSynthesisRequest):
 def synthesize_speech_stream(request: SpeechSynthesisRequest):
     if not request.text.strip():
         raise HTTPException(status_code=400, detail="Text to synthesize cannot be empty.")
-    chunks, sample_rate = speech_synthesizer.stream(request.text)
+    chunks, sample_rate = speech_synthesizer.stream(
+        request.text,
+        request.voice_id,
+    )
     return StreamingResponse(
         chunks,
         media_type="application/octet-stream",
@@ -368,4 +460,5 @@ def synthesize_speech_stream(request: SpeechSynthesisRequest):
 if __name__ == "__main__":
     import uvicorn
 
+    logging.basicConfig(level=logging.INFO)
     uvicorn.run(app, host="127.0.0.1", port=7860)

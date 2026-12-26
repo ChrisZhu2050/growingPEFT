@@ -7,69 +7,130 @@
   <style>
     :root {
       color-scheme: light;
-      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
-      color: #172033;
-      background: #f3f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      color: #1f2328;
+      background: #f6f8fa;
     }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; display: flex; justify-content: center; }
+    .app-shell {
+      width: 100%;
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+    }
+    .sidebar {
+      margin: 0 8px 0 0;
+      padding: 15px 8px 8px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      background: #fff;
+      box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
+    }
+    .sidebar nav { display: flex; flex-direction: column; gap: 8px; }
+    .tab {
+      width: 100%;
+      text-align: left;
+      border-color: transparent;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tab svg {
+      width: 18px;
+      height: 18px;
+      flex: 0 0 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .tab[aria-selected="true"] {
+      color: #1f2328;
+      border-color: #d0d7de;
+      background: #eef1f4;
+      font-weight: 600;
+    }
     main {
-      width: min(100%, 980px);
+      width: 100%;
+      max-width: 1060px;
+      margin: 0 auto;
       height: 100vh;
       min-height: 520px;
-      padding: 20px;
+      padding: 16px 16px 16px 8px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
+    .tab-panel { height: 100%; display: flex; flex-direction: column; gap: 12px; }
+    .tab-panel[hidden] { display: none; }
+    .train-data {
+      height: 100%;
+      padding: 20px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      background: #fff;
+      box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
+    }
+    .train-data h1 { margin: 0 0 8px; }
+    .train-data p { margin: 0; color: #59636e; }
     header, .composer, .toolbar {
       background: #fff;
-      border: 1px solid #e1e6ef;
-      border-radius: 14px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
       padding: 14px 16px;
+      box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
     }
     header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     h1 { font-size: 19px; margin: 0 0 4px; }
-    .subtle, #status { color: #667085; font-size: 13px; }
-    .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .subtle, #status { color: #59636e; font-size: 13px; }
+    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .voice-control { display: flex; align-items: center; gap: 6px; }
+    .voice-control[hidden] { display: none; }
     select, button, textarea { font: inherit; }
     select, button {
-      min-height: 40px;
-      border: 1px solid #d5dbe6;
-      border-radius: 9px;
-      padding: 8px 13px;
+      min-height: 32px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      padding: 5px 12px;
       background: #fff;
       color: inherit;
+      box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
     }
     button { cursor: pointer; }
+    .tab { box-shadow: none; }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    .primary { color: white; border-color: #315ee8; background: #315ee8; }
-    .danger { color: #b42318; }
+    .primary { color: #fff; border-color: #1f883d; background: #1f883d; box-shadow: 0 1px 0 rgba(27, 31, 36, 0.1); }
+    .danger { color: #cf222e; }
     #status { margin-left: auto; }
     #chat {
       flex: 1;
       min-height: 180px;
       overflow-y: auto;
       padding: 18px;
-      border: 1px solid #e1e6ef;
-      border-radius: 14px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
       background: #fff;
       display: flex;
       flex-direction: column;
       gap: 12px;
     }
-    .message { max-width: 82%; padding: 11px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .message.user { align-self: flex-end; color: #fff; background: #315ee8; border-bottom-right-radius: 4px; }
-    .message.assistant { align-self: flex-start; background: #eef1f7; border-bottom-left-radius: 4px; }
+    .message { max-width: 82%; padding: 11px 14px; border: 1px solid #d0d7de; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .message.user { align-self: flex-end; color: #1f2328; background: #ddf4ff; border-color: #54aeff; border-bottom-right-radius: 6px; }
+    .message.assistant { align-self: flex-start; background: #f6f8fa; border-bottom-left-radius: 6px; }
     .speech-controls { margin-top: 9px; }
-    .speech-status { display: block; color: #667085; font-size: 13px; }
+    .speech-status { display: block; color: #59636e; font-size: 13px; }
     .speech-controls audio { display: block; width: min(320px, 100%); margin-top: 4px; }
     .composer { display: flex; align-items: stretch; gap: 9px; }
-    textarea { flex: 1; min-height: 48px; max-height: 150px; resize: vertical; border: 1px solid #d5dbe6; border-radius: 9px; padding: 11px; }
+    textarea { flex: 1; min-height: 48px; max-height: 150px; resize: vertical; border: 1px solid #d0d7de; border-radius: 6px; padding: 11px; box-shadow: inset 0 1px 0 rgba(27, 31, 36, 0.04); }
     #mic { min-width: 108px; touch-action: none; user-select: none; }
     #mic.recording { color: #fff; border-color: #d92d20; background: #d92d20; }
     @media (max-width: 600px) {
-      main { padding: 10px; gap: 9px; }
+      .app-shell { grid-template-columns: 112px minmax(0, 1fr); }
+      .sidebar { margin: 0 6px 0 0; padding: 7px 6px 6px; }
+      main { padding: 8px; gap: 8px; }
       header { align-items: flex-start; flex-direction: column; }
       #status { margin-left: 0; }
       .message { max-width: 94%; }
@@ -80,36 +141,84 @@
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <div>
-        <h1>GrowingPEFT Local Chat</h1>
-        <div class="subtle">Speech recognition and voice replies run locally. Assistant audio is generated and played automatically.</div>
-      </div>
-    </header>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <nav aria-label="Application tabs" role="tablist">
+        <button id="main-tab" class="tab" role="tab" aria-selected="true" aria-controls="main-panel" data-tab="main-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 15a4 4 0 0 1-4 4H8l-5 3v-3a4 4 0 0 1-2-3V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4z"></path>
+            <path d="M8 10h.01M12 10h.01M16 10h.01"></path>
+          </svg>
+          <span>Main</span>
+        </button>
+        <button id="train-data-tab" class="tab" role="tab" aria-selected="false" aria-controls="train-data-panel" data-tab="train-data-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <ellipse cx="12" cy="5" rx="8" ry="3"></ellipse>
+            <path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"></path>
+            <path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"></path>
+          </svg>
+          <span>Train Data</span>
+        </button>
+      </nav>
+    </aside>
 
-    <section class="toolbar" aria-label="Model controls">
-      <select id="model">
-        <option value="tact">TACTutor</option>
-        <option value="qwen">Qwen3.5-4B</option>
-      </select>
-      <button id="start" class="primary">Load Selected Model</button>
-      <button id="stop" class="danger" disabled>Stop Model</button>
-      <span id="status" role="status">Model is stopped</span>
-    </section>
+    <main>
+      <section id="main-panel" class="tab-panel" role="tabpanel" aria-labelledby="main-tab">
+        <header>
+          <div>
+            <h1>GrowingPEFT Local Chat</h1>
+            <div class="subtle">Speech recognition and voice replies run locally. Assistant audio is generated and available in the player.</div>
+          </div>
+        </header>
 
-    <section id="chat" aria-live="polite" aria-label="Conversation">
-      <div class="subtle">Local models are loading. Chat will be available when the chat model is ready.</div>
-    </section>
+        <section class="toolbar" aria-label="Model controls">
+          <select id="model">
+            <option value="tact">TACTutor</option>
+            <option value="qwen">Qwen3.5-4B</option>
+          </select>
+          <div id="voice-control" class="voice-control" hidden>
+            <label for="voice">Voice</label>
+            <select id="voice" aria-label="Voice for assistant replies"></select>
+          </div>
+          <button id="start" class="primary">Load Selected Model</button>
+          <button id="stop" class="danger" disabled>Stop Model</button>
+          <span id="status" role="status">Model is stopped</span>
+        </section>
 
-    <section class="composer" aria-label="Message composer">
-      <textarea id="message" rows="2" placeholder="Type a message; Enter to send, Shift+Enter for a new line" disabled></textarea>
-      <button id="send" class="primary" disabled>Send</button>
-      <button id="mic" disabled>Hold to Speak</button>
-    </section>
-  </main>
+        <section id="chat" aria-live="polite" aria-label="Conversation">
+          <div class="subtle">Local models are loading. Chat will be available when the chat model is ready.</div>
+        </section>
+
+        <section class="composer" aria-label="Message composer">
+          <textarea id="message" rows="2" placeholder="Type a message; Enter to send, Shift+Enter for a new line" disabled></textarea>
+          <button id="send" class="primary" disabled>Send</button>
+          <button id="mic" disabled>Hold to Speak</button>
+        </section>
+      </section>
+
+      <section id="train-data-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="train-data-tab" hidden>
+        <h1>Train Data</h1>
+        <p>Training data tools will be available here.</p>
+      </section>
+    </main>
+  </div>
 
   <script>
+    const tabButtons = document.querySelectorAll(".tab");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+
+    for (const tabButton of tabButtons) {
+      tabButton.addEventListener("click", () => {
+        for (const button of tabButtons) {
+          const selected = button === tabButton;
+          button.setAttribute("aria-selected", String(selected));
+        }
+        for (const panel of tabPanels) {
+          panel.hidden = panel.id !== tabButton.dataset.tab;
+        }
+      });
+    }
+
     const chat = document.querySelector("#chat");
     const input = document.querySelector("#message");
     const sendButton = document.querySelector("#send");
@@ -118,15 +227,14 @@
     const stopButton = document.querySelector("#stop");
     const statusText = document.querySelector("#status");
     const modelSelect = document.querySelector("#model");
+    const voiceControl = document.querySelector("#voice-control");
+    const voiceSelect = document.querySelector("#voice");
     const history = [];
     let modelLoaded = false;
     let modelLoading = true;
     let speechStatus = { asr: null, tts: null };
     const audioObjectUrls = new Set();
     let currentSpeechAudio = null;
-    let speechAudioContext = null;
-    let speechPlaybackEnd = 0;
-    const speechPlaybackSources = new Set();
     let busy = false;
     let holdActive = false;
     let audioContext = null;
@@ -136,6 +244,33 @@
     let microphoneStream = null;
     let audioChunks = [];
 
+    function updateVoiceOptions() {
+      const voices = speechStatus.tts?.voices;
+      if (!Array.isArray(voices) || voices.length < 2) {
+        voiceControl.hidden = true;
+        return;
+      }
+
+      const selectedVoice = voiceSelect.value;
+      const unchanged = voiceSelect.options.length === voices.length
+        && voices.every((voice, index) => {
+          const option = voiceSelect.options[index];
+          return option.value === voice.id && option.textContent === voice.name;
+        });
+      voiceControl.hidden = false;
+      if (unchanged) return;
+
+      voiceSelect.replaceChildren(...voices.map(voice => {
+        const option = document.createElement("option");
+        option.value = voice.id;
+        option.textContent = voice.name;
+        return option;
+      }));
+      if (voices.some(voice => voice.id === selectedVoice)) {
+        voiceSelect.value = selectedVoice;
+      }
+    }
+
     function updateControls() {
       input.disabled = !modelLoaded || modelLoading || busy;
       sendButton.disabled = !modelLoaded || modelLoading || busy;
@@ -143,6 +278,7 @@
       startButton.disabled = busy || modelLoading;
       stopButton.disabled = !modelLoaded || modelLoading || busy;
       modelSelect.disabled = busy || modelLoading;
+      voiceSelect.disabled = busy || modelLoading || voiceControl.hidden;
     }
 
     async function request(url, options = {}) {
@@ -158,80 +294,11 @@
       updateControls();
     }
 
-    function prepareSpeechAudio() {
-      if (!window.AudioContext) return;
-      try {
-        speechAudioContext ||= new AudioContext();
-        if (speechAudioContext.state === "suspended") {
-          void speechAudioContext.resume().catch(() => {});
-        }
-      } catch {
-        speechAudioContext = null;
-      }
-    }
-
-    function stopSpeechPlayback() {
-      for (const source of speechPlaybackSources) {
-        try {
-          source.stop();
-        } catch {
-          // The source may have already finished.
-        }
-      }
-      speechPlaybackSources.clear();
-      speechPlaybackEnd = 0;
-    }
-
-    function queuePcmAudio(context, bytes, sampleRate) {
-      const sampleCount = bytes.byteLength / 2;
-      if (!sampleCount) return;
-
-      const audioBuffer = context.createBuffer(1, sampleCount, sampleRate);
-      const channel = audioBuffer.getChannelData(0);
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      for (let index = 0; index < sampleCount; index++) {
-        channel[index] = view.getInt16(index * 2, true) / 32768;
-      }
-
-      const source = context.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(context.destination);
-      speechPlaybackSources.add(source);
-      source.addEventListener("ended", () => speechPlaybackSources.delete(source), { once: true });
-      const startAt = Math.max(context.currentTime, speechPlaybackEnd);
-      speechPlaybackEnd = startAt + audioBuffer.duration;
-      source.start(startAt);
-    }
-
-    function pcm16WavHeader(dataLength, sampleRate) {
-      const buffer = new ArrayBuffer(44);
-      const view = new DataView(buffer);
-      const writeText = (offset, text) => {
-        for (let index = 0; index < text.length; index++) {
-          view.setUint8(offset + index, text.charCodeAt(index));
-        }
-      };
-      writeText(0, "RIFF");
-      view.setUint32(4, 36 + dataLength, true);
-      writeText(8, "WAVE");
-      writeText(12, "fmt ");
-      view.setUint32(16, 16, true);
-      view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
-      view.setUint32(24, sampleRate, true);
-      view.setUint32(28, sampleRate * 2, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
-      writeText(36, "data");
-      view.setUint32(40, dataLength, true);
-      return buffer;
-    }
-
     function scrollChat() {
       chat.scrollTop = chat.scrollHeight;
     }
 
-    function addMessage(role, text) {
+    function addMessage(role, text, traceId = null, pipelineStartedAt = null) {
       chat.querySelector(".subtle")?.remove();
       const bubble = document.createElement("article");
       bubble.className = `message ${role}`;
@@ -240,6 +307,7 @@
       bubble.append(content);
       let speechControls = null;
       let speechStatusElement = null;
+      let voiceId = null;
       if (role === "assistant") {
         speechControls = document.createElement("div");
         speechControls.className = "speech-controls";
@@ -249,12 +317,20 @@
         speechStatusElement.textContent = "Preparing voice reply…";
         speechControls.append(speechStatusElement);
         bubble.append(speechControls);
+        voiceId = voiceControl.hidden ? null : voiceSelect.value;
       }
       chat.append(bubble);
       updateControls();
       scrollChat();
       if (speechControls) {
-        void generateSpeech(text, speechControls, speechStatusElement);
+        void generateSpeech(
+          text,
+          speechControls,
+          speechStatusElement,
+          traceId,
+          pipelineStartedAt,
+          voiceId,
+        );
       }
     }
 
@@ -268,30 +344,42 @@
         }
 
         if (service?.warming_up) {
-          statusElement.textContent = "CosyVoice is warming up…";
+          statusElement.textContent = "Voice service is warming up…";
         } else if (service?.loading) {
-          statusElement.textContent = "Loading CosyVoice…";
+          statusElement.textContent = "Loading voice service…";
         } else {
-          statusElement.textContent = "Waiting for CosyVoice service…";
+          statusElement.textContent = "Waiting for voice service…";
         }
 
         const data = await request("/api/status");
         speechStatus = data.speech || speechStatus;
+        updateVoiceOptions();
         updateControls();
         if (speechStatus.tts?.ready) return;
         await new Promise(resolve => window.setTimeout(resolve, 2000));
       }
-      throw new Error("CosyVoice did not become ready within five minutes.");
+      throw new Error("Voice service did not become ready within five minutes.");
     }
 
-    async function generateSpeech(text, controls, statusElement) {
+    async function generateSpeech(
+      text,
+      controls,
+      statusElement,
+      traceId,
+      pipelineStartedAt,
+      voiceId,
+    ) {
       try {
         await waitForTtsReady(statusElement);
-        statusElement.textContent = "Starting streamed voice reply…";
-        const response = await fetch("/api/synthesize/stream", {
+        statusElement.textContent = "Generating voice reply…";
+        const synthesisStartedAt = performance.now();
+        const response = await fetch("/api/synthesize", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text })
+          headers: {
+            "Content-Type": "application/json",
+            "X-Trace-ID": traceId,
+          },
+          body: JSON.stringify(voiceId ? { text, voice_id: voiceId } : { text })
         });
         if (!response.ok) {
           let message = `Speech generation failed (${response.status})`;
@@ -302,92 +390,39 @@
           throw new Error(message);
         }
 
-        if (!response.body) throw new Error("The browser does not support streamed audio responses.");
-        if (response.headers.get("X-Audio-Format") !== "pcm_s16le") {
-          throw new Error("CosyVoice returned an unsupported streamed audio format.");
+        const audioBlob = await response.blob();
+        if (!audioBlob.size) throw new Error("Voice service returned no audio.");
+        if (!audioBlob.type.includes("audio/wav")) {
+          throw new Error("Voice service returned an unsupported audio format.");
         }
-        const sampleRate = Number(response.headers.get("X-Audio-Sample-Rate"));
-        if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-          throw new Error("CosyVoice returned an invalid audio sample rate.");
-        }
-
-        stopSpeechPlayback();
-        prepareSpeechAudio();
-        let canPlayLive = Boolean(speechAudioContext);
-        if (canPlayLive && speechAudioContext.state === "suspended") {
-          try {
-            await speechAudioContext.resume();
-          } catch {
-            canPlayLive = false;
-          }
-        }
-        canPlayLive = canPlayLive && speechAudioContext.state === "running";
-
-        const reader = response.body.getReader();
-        const audioParts = [];
-        let totalBytes = 0;
-        let pendingByte = null;
-        let receivedAudio = false;
-        let playbackAnnounced = false;
-        statusElement.textContent = canPlayLive
-          ? "Waiting for the first audio chunk…"
-          : "Receiving streamed voice reply; browser may require a click to play.";
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (!value?.length) continue;
-
-          const part = value.slice();
-          audioParts.push(part);
-          totalBytes += part.byteLength;
-          let pcmBytes = part;
-          if (pendingByte !== null) {
-            pcmBytes = new Uint8Array(part.byteLength + 1);
-            pcmBytes[0] = pendingByte;
-            pcmBytes.set(part, 1);
-            pendingByte = null;
-          }
-          if (pcmBytes.byteLength % 2 !== 0) {
-            pendingByte = pcmBytes[pcmBytes.byteLength - 1];
-            pcmBytes = pcmBytes.subarray(0, pcmBytes.byteLength - 1);
-          }
-          if (pcmBytes.byteLength) {
-            receivedAudio = true;
-            if (canPlayLive) {
-              queuePcmAudio(speechAudioContext, pcmBytes, sampleRate);
-              if (!playbackAnnounced) {
-                playbackAnnounced = true;
-                statusElement.textContent = "Playing streamed voice reply…";
-              }
-            }
-          }
+        console.info(
+          `[${traceId}] browser TTS round_trip_ms=${(performance.now() - synthesisStartedAt).toFixed(1)} wav_bytes=${audioBlob.size}`
+        );
+        if (pipelineStartedAt !== null) {
+          console.info(
+            `[${traceId}] browser pipeline_to_audio_ms=${(performance.now() - pipelineStartedAt).toFixed(1)}`
+          );
         }
 
-        if (pendingByte !== null) throw new Error("The streamed audio ended mid-sample.");
-        if (!receivedAudio) throw new Error("CosyVoice returned no audio.");
-
-        const wavParts = [
-          pcm16WavHeader(totalBytes, sampleRate),
-          ...audioParts
-        ];
         const audio = document.createElement("audio");
         audio.controls = true;
         audio.preload = "metadata";
         audio.setAttribute("aria-label", "Assistant voice reply");
-        audio.src = URL.createObjectURL(new Blob(wavParts, { type: "audio/wav" }));
+        audio.src = URL.createObjectURL(audioBlob);
         audioObjectUrls.add(audio.src);
         audio.addEventListener("play", () => {
           if (currentSpeechAudio && currentSpeechAudio !== audio) {
             currentSpeechAudio.pause();
           }
-          stopSpeechPlayback();
           currentSpeechAudio = audio;
         });
         controls.append(audio);
-        statusElement.textContent = canPlayLive
-          ? "Stream complete; use the player below to replay."
-          : "Stream complete; press play below to hear the reply.";
+        try {
+          await audio.play();
+          statusElement.textContent = "Playing voice reply.";
+        } catch {
+          statusElement.textContent = "Voice reply ready; press play below if it did not start.";
+        }
       } catch (error) {
         statusElement.textContent = `Speech generation failed: ${error.message}`;
         const retryButton = document.createElement("button");
@@ -396,7 +431,7 @@
         retryButton.addEventListener("click", () => {
           retryButton.remove();
           statusElement.textContent = "Retrying voice reply…";
-          void generateSpeech(text, controls, statusElement);
+          void generateSpeech(text, controls, statusElement, null, null, voiceId);
         });
         controls.append(retryButton);
       }
@@ -470,22 +505,32 @@
       return toWav(resampled, targetRate);
     }
 
-    async function sendText(text) {
+    async function sendText(
+      text,
+      traceId = crypto.randomUUID(),
+      pipelineStartedAt = performance.now(),
+    ) {
       const content = text.trim();
       if (!content || !modelLoaded || busy) return;
-      prepareSpeechAudio();
       history.push({ role: "user", content });
       addMessage("user", content);
       input.value = "";
       setBusy(true, "The model is replying…");
       try {
+        const chatStartedAt = performance.now();
         const data = await request("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Trace-ID": traceId,
+          },
           body: JSON.stringify({ messages: history })
         });
+        console.info(
+          `[${traceId}] browser chat round_trip_ms=${(performance.now() - chatStartedAt).toFixed(1)}`
+        );
         history.push({ role: "assistant", content: data.reply });
-        addMessage("assistant", data.reply);
+        addMessage("assistant", data.reply, traceId, pipelineStartedAt);
         statusText.textContent = "Model is ready to chat";
       } catch (error) {
         statusText.textContent = `Chat failed: ${error.message}`;
@@ -595,6 +640,8 @@
     }
 
     async function finishRecording(chunks, context) {
+      const traceId = crypto.randomUUID();
+      const pipelineStartedAt = performance.now();
       try {
         const sampleRate = context ? context.sampleRate : 0;
         if (context && context.state !== "closed") await context.close();
@@ -604,16 +651,29 @@
         }
 
         setBusy(true, "Transcribing locally… The first use may download Qwen3-ASR.");
+        const conversionStartedAt = performance.now();
+        const audioSeconds = chunks.reduce((total, chunk) => total + chunk.length, 0) / sampleRate;
         const blob = convertSamples(chunks, sampleRate);
+        console.info(
+          `[${traceId}] browser audio_prepare_ms=${(performance.now() - conversionStartedAt).toFixed(1)} audio_s=${audioSeconds.toFixed(2)} wav_bytes=${blob.size}`
+        );
         const formData = new FormData();
         formData.append("audio", blob, "speech.wav");
-        const data = await request("/api/transcribe", { method: "POST", body: formData });
+        const asrStartedAt = performance.now();
+        const data = await request("/api/transcribe", {
+          method: "POST",
+          headers: { "X-Trace-ID": traceId },
+          body: formData,
+        });
+        console.info(
+          `[${traceId}] browser ASR round_trip_ms=${(performance.now() - asrStartedAt).toFixed(1)}`
+        );
         if (!data.text) {
           statusText.textContent = "No speech was recognized. Please try again.";
           return;
         }
         setBusy(false);
-        await sendText(data.text);
+        await sendText(data.text, traceId, pipelineStartedAt);
       } catch (error) {
         statusText.textContent = `Speech recognition failed: ${error.message}`;
       } finally {
@@ -637,6 +697,7 @@
         modelLoaded = data.loaded;
         modelLoading = data.loading;
         speechStatus = data.speech || speechStatus;
+        updateVoiceOptions();
         if (data.model_key) modelSelect.value = data.model_key;
         const intro = chat.querySelector(".subtle");
         if (intro) {
@@ -654,7 +715,7 @@
           } else {
             const speechServices = [
               { name: "asr", label: "ASR", isReady: service => service?.model_loaded },
-              { name: "tts", label: "CosyVoice", isReady: service => service?.ready }
+              { name: "tts", label: "TTS", isReady: service => service?.ready }
             ];
             const failed = speechServices
               .filter(({ name }) => speechStatus[name]?.error && speechStatus[name]?.available !== false)

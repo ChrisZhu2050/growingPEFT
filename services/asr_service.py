@@ -7,7 +7,7 @@ from threading import Lock, Thread
 
 import numpy as np
 import torch
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException
 
 
 MODEL_ID = "Qwen/Qwen3-ASR-0.6B-hf"
@@ -59,6 +59,7 @@ class QwenASRRecognizer:
         self._processor = None
         self._model = None
         self._loading = False
+        self._warming_up = False
         self._load_error = None
 
     def status(self):
@@ -66,9 +67,15 @@ class QwenASRRecognizer:
             loaded = self._model is not None and self._processor is not None
             return {
                 "available": True,
-                "ready": True,
+                "ready": (
+                    loaded
+                    and not self._loading
+                    and not self._warming_up
+                    and self._load_error is None
+                ),
                 "model_loaded": loaded,
                 "loading": self._loading,
+                "warming_up": self._warming_up,
                 "error": self._load_error,
             }
 
@@ -79,8 +86,10 @@ class QwenASRRecognizer:
 
             with self._status_lock:
                 self._loading = True
+                self._warming_up = False
                 self._load_error = None
 
+            started_at = perf_counter()
             try:
                 try:
                     from transformers import AutoModelForMultimodalLM, AutoProcessor
@@ -101,39 +110,83 @@ class QwenASRRecognizer:
                     use_kernels=False,
                 )
                 with self._status_lock:
-                    self._processor = processor
-                    self._model = model
+                    self._warming_up = True
+
+                inputs = processor.apply_transcription_request(
+                    audio=np.zeros(16000, dtype=np.float32),
+                ).to(model.device, model.dtype)
+                with torch.inference_mode():
+                    model.generate(**inputs, max_new_tokens=16)
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
             except Exception as error:
                 with self._status_lock:
                     self._loading = False
+                    self._warming_up = False
                     self._load_error = str(error)
                 raise
 
             with self._status_lock:
+                self._processor = processor
+                self._model = model
                 self._loading = False
+                self._warming_up = False
+            logger.info(
+                "Qwen3-ASR loaded and warmed up in %.2fs",
+                perf_counter() - started_at,
+            )
             return self.status()
 
-    def transcribe(self, audio_bytes):
+    def transcribe(self, audio_bytes, trace_id="-"):
+        total_started_at = perf_counter()
+        decode_started_at = perf_counter()
         samples = _decode_wav_audio(audio_bytes)
+        wav_decode_ms = (perf_counter() - decode_started_at) * 1000
+
+        model_ready_started_at = perf_counter()
         self.load()
+        model_ready_ms = (perf_counter() - model_ready_started_at) * 1000
+
+        lock_wait_started_at = perf_counter()
         with self._lock:
-            started_at = perf_counter()
+            lock_wait_ms = (perf_counter() - lock_wait_started_at) * 1000
+            preprocess_started_at = perf_counter()
             inputs = self._processor.apply_transcription_request(audio=samples).to(
                 self._model.device,
                 self._model.dtype,
             )
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            preprocess_ms = (perf_counter() - preprocess_started_at) * 1000
+
+            inference_started_at = perf_counter()
             with torch.inference_mode():
                 output_ids = self._model.generate(**inputs, max_new_tokens=256)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            inference_ms = (perf_counter() - inference_started_at) * 1000
+
             generated_ids = output_ids[:, inputs["input_ids"].shape[1]:]
+            decode_started_at = perf_counter()
             transcript = self._processor.decode(
                 generated_ids,
                 return_format="transcription_only",
             )[0].strip()
-            elapsed = perf_counter() - started_at
+            transcript_decode_ms = (perf_counter() - decode_started_at) * 1000
             logger.info(
-                "ASR transcription: %.1fs audio in %.2fs",
+                "ASR trace=%s audio_s=%.2f wav_decode_ms=%.1f model_ready_ms=%.1f "
+                "queue_ms=%.1f preprocess_ms=%.1f inference_ms=%.1f "
+                "output_tokens=%d transcript_decode_ms=%.1f total_ms=%.1f",
+                trace_id,
                 len(samples) / 16000,
-                elapsed,
+                wav_decode_ms,
+                model_ready_ms,
+                lock_wait_ms,
+                preprocess_ms,
+                inference_ms,
+                generated_ids.shape[1],
+                transcript_decode_ms,
+                (perf_counter() - total_started_at) * 1000,
             )
             return transcript
 
@@ -147,8 +200,11 @@ def health():
 
 
 @app.post("/api/transcribe")
-def transcribe(audio: bytes = Body(..., media_type="audio/wav")):
-    return {"text": speech_recognizer.transcribe(audio)}
+def transcribe(
+    audio: bytes = Body(..., media_type="audio/wav"),
+    trace_id: str = Header(default="-", alias="X-Trace-ID"),
+):
+    return {"text": speech_recognizer.transcribe(audio, trace_id)}
 
 
 def _preload_model():
@@ -165,4 +221,5 @@ def preload_model():
 if __name__ == "__main__":
     import uvicorn
 
+    logging.basicConfig(level=logging.INFO)
     uvicorn.run(app, host="127.0.0.1", port=7862)
