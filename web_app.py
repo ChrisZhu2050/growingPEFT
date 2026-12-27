@@ -1,6 +1,8 @@
 import gc
 import json
 import logging
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import asynccontextmanager
 from time import perf_counter
@@ -19,7 +21,24 @@ from services.base_options import MODELS, SYSTEM_PROMPT, render
 
 
 WEB_DIR = Path(__file__).parent / "web"
+TRAIN_DATA_DB = Path(__file__).parent / "data" / "Train_Data.db"
 logger = logging.getLogger(__name__)
+
+
+def init_train_data_db():
+    TRAIN_DATA_DB.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS config (
+                provider TEXT PRIMARY KEY,
+                license_key TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
 
 
 def _trace_id_or_default(trace_id):
@@ -28,6 +47,7 @@ def _trace_id_or_default(trace_id):
 
 @asynccontextmanager
 async def lifespan(_app):
+    init_train_data_db()
     preload_default_model()
     yield
 
@@ -51,6 +71,13 @@ class SpeechSynthesisRequest(BaseModel):
 
 class StartRequest(BaseModel):
     model_key: str
+
+
+class LLMConfigRequest(BaseModel):
+    provider: str
+    license_key: str | None = None
+    base_url: str
+    model: str | None = None
 
 
 class ModelRuntime:
@@ -370,6 +397,99 @@ def status():
         "tts": _service_status("http://127.0.0.1:7863/health"),
     }
     return result
+
+
+@app.get("/api/configs")
+def list_llm_configs():
+    init_train_data_db()
+    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+        rows = connection.execute(
+            """
+            SELECT provider, base_url, model, updated_at
+            FROM config
+            ORDER BY provider
+            """
+        ).fetchall()
+    return [
+        {
+            "provider": provider,
+            "base_url": base_url,
+            "model": model,
+            "updated_at": updated_at,
+        }
+        for provider, base_url, model, updated_at in rows
+    ]
+
+
+@app.post("/api/configs")
+def create_llm_config(request: LLMConfigRequest):
+    provider = request.provider.strip()
+    base_url = request.base_url.strip()
+    license_key = request.license_key.strip() if request.license_key else ""
+    if not provider or not base_url or not license_key:
+        raise HTTPException(status_code=400, detail="Provider, license key, and base URL are required.")
+
+    init_train_data_db()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    try:
+        with sqlite3.connect(TRAIN_DATA_DB) as connection:
+            connection.execute(
+                """
+                INSERT INTO config (provider, license_key, base_url, model, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (provider, license_key, base_url, request.model.strip() if request.model else None, updated_at),
+            )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail="A configuration for this provider already exists.")
+    return {"provider": provider, "base_url": base_url, "model": request.model, "updated_at": updated_at}
+
+
+@app.put("/api/configs/{provider}")
+def update_llm_config(provider: str, request: LLMConfigRequest):
+    provider = provider.strip()
+    base_url = request.base_url.strip()
+    if not provider or not base_url:
+        raise HTTPException(status_code=400, detail="Provider and base URL are required.")
+
+    init_train_data_db()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+        existing = connection.execute(
+            "SELECT 1 FROM config WHERE provider = ?",
+            (provider,),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Configuration not found.")
+        if request.license_key:
+            connection.execute(
+                """
+                UPDATE config
+                SET license_key = ?, base_url = ?, model = ?, updated_at = ?
+                WHERE provider = ?
+                """,
+                (request.license_key.strip(), base_url, request.model.strip() if request.model else None, updated_at, provider),
+            )
+        else:
+            connection.execute(
+                """
+                UPDATE config
+                SET base_url = ?, model = ?, updated_at = ?
+                WHERE provider = ?
+                """,
+                (base_url, request.model.strip() if request.model else None, updated_at, provider),
+            )
+    return {"provider": provider, "base_url": base_url, "model": request.model, "updated_at": updated_at}
+
+
+@app.delete("/api/configs/{provider}")
+def delete_llm_config(provider: str):
+    init_train_data_db()
+    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+        cursor = connection.execute("DELETE FROM config WHERE provider = ?", (provider.strip(),))
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Configuration not found.")
+    return {"deleted": True, "provider": provider}
 
 
 @app.post("/api/model/start")

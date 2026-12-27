@@ -22,12 +22,13 @@
     .sidebar {
       margin: 0 8px 0 0;
       padding: 15px 8px 8px;
-      border: 1px solid #d0d7de;
-      border-radius: 6px;
+      border: solid #d0d7de;
+      border-width: 0 1px 0 0;
+      border-radius: 12px;
       background: #fff;
       box-shadow: 0 1px 0 rgba(27, 31, 36, 0.04);
     }
-    .sidebar nav { display: flex; flex-direction: column; gap: 8px; }
+    .sidebar nav { height: 100%; display: flex; flex-direction: column; gap: 8px; }
     .tab {
       width: 100%;
       text-align: left;
@@ -76,6 +77,84 @@
     }
     .train-data h1 { margin: 0 0 8px; }
     .train-data p { margin: 0; color: #59636e; }
+    .train-data-tabs, .configure-tabs {
+      display: grid;
+      gap: 6px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #d0d7de;
+    }
+    .train-data-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .configure-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .train-data-tab, .configure-section-tab {
+      min-height: 36px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      text-align: center;
+      white-space: nowrap;
+      box-shadow: none;
+    }
+    .train-data-tab[aria-selected="true"], .configure-section-tab[aria-selected="true"] {
+      border-color: #d0d7de;
+      background: #eef1f4;
+      font-weight: 600;
+    }
+    .train-data-content, .configure-content {
+      flex: 1;
+      min-height: 0;
+      padding: 16px 0 0;
+    }
+    .train-data-content[hidden], .configure-content[hidden] { display: none; }
+    .config-card {
+      padding: 18px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      background: #fff;
+    }
+    .config-card h2 { margin: 0 0 16px; font-size: 16px; }
+    .config-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .config-list[hidden], .config-form[hidden] { display: none; }
+    .config-list-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .config-list-items {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-height: 120px;
+    }
+    .config-list-item {
+      width: 100%;
+      text-align: left;
+      box-shadow: none;
+    }
+    .config-list-item span { display: block; color: #59636e; font-size: 13px; overflow-wrap: anywhere; }
+    .config-form {
+      display: grid;
+      max-width: 682px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .config-field { display: flex; flex-direction: column; gap: 6px; }
+    .config-field.full { grid-column: 1 / -1; }
+    .config-field label { color: #59636e; font-size: 13px; font-weight: 600; }
+    .config-field input {
+      width: 100%;
+      min-height: 36px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      padding: 7px 10px;
+      background: #fff;
+    }
+    .config-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+    #config-status { color: #59636e; font-size: 13px; }
     header, .composer, .toolbar {
       background: #fff;
       border: 1px solid #d0d7de;
@@ -101,6 +180,7 @@
     }
     button { cursor: pointer; }
     .tab { box-shadow: none; }
+    #configure-tab { margin-top: auto; }
     button:disabled { opacity: .5; cursor: not-allowed; }
     .primary { color: #fff; border-color: #1f883d; background: #1f883d; box-shadow: 0 1px 0 rgba(27, 31, 36, 0.1); }
     .danger { color: #cf222e; }
@@ -131,6 +211,8 @@
       .app-shell { grid-template-columns: 112px minmax(0, 1fr); }
       .sidebar { margin: 0 6px 0 0; padding: 7px 6px 6px; }
       main { padding: 8px; gap: 8px; }
+      .train-data-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .config-form { grid-template-columns: 1fr; }
       header { align-items: flex-start; flex-direction: column; }
       #status { margin-left: 0; }
       .message { max-width: 94%; }
@@ -158,6 +240,13 @@
             <path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"></path>
           </svg>
           <span>Train Data</span>
+        </button>
+        <button id="configure-tab" class="tab" role="tab" aria-selected="false" aria-controls="configure-panel" data-tab="configure-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 1.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-2.6V20a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L7.6 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 6.4 14h-.2v-2.6h.2a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1L9.4 6.6l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6v-.2H15v.2a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1 1.8 1.8-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2V14H21a1.7 1.7 0 0 0-1.6 1z"></path>
+          </svg>
+          <span>Configure</span>
         </button>
       </nav>
     </aside>
@@ -198,13 +287,87 @@
 
       <section id="train-data-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="train-data-tab" hidden>
         <h1>Train Data</h1>
-        <p>Training data tools will be available here.</p>
+        <nav class="train-data-tabs" aria-label="Train Data sections" role="tablist">
+          <button class="train-data-tab" role="tab" aria-selected="true" aria-controls="question-import-panel" data-content="question-import-panel">Question Import</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="dialogue-synthesis-panel" data-content="dialogue-synthesis-panel">Dialogue Synthesis</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="reference-response-panel" data-content="reference-response-panel">Reference Response</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="base-entry-panel" data-content="base-entry-panel">Base Entry</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="lora-panel" data-content="lora-panel">LoRA</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="grpo-panel" data-content="grpo-panel">GRPO</button>
+        </nav>
+        <section id="question-import-panel" class="train-data-content" role="tabpanel">
+          <p>Question Import tools will be available here.</p>
+        </section>
+        <section id="dialogue-synthesis-panel" class="train-data-content" role="tabpanel" hidden>
+          <p>Dialogue Synthesis tools will be available here.</p>
+        </section>
+        <section id="reference-response-panel" class="train-data-content" role="tabpanel" hidden>
+          <p>Reference Response tools will be available here.</p>
+        </section>
+        <section id="base-entry-panel" class="train-data-content" role="tabpanel" hidden>
+          <p>Base Entry tools will be available here.</p>
+        </section>
+        <section id="lora-panel" class="train-data-content" role="tabpanel" hidden>
+          <p>LoRA tools will be available here.</p>
+        </section>
+        <section id="grpo-panel" class="train-data-content" role="tabpanel" hidden>
+          <p>GRPO tools will be available here.</p>
+        </section>
+      </section>
+
+      <section id="configure-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="configure-tab" hidden>
+        <h1>Configure</h1>
+        <nav class="configure-tabs" aria-label="Configure sections" role="tablist">
+          <button id="llm-license-tab" class="configure-section-tab" role="tab" aria-selected="true" aria-controls="llm-license-panel" data-content="llm-license-panel">LLM License</button>
+          <button id="configure-others-tab" class="configure-section-tab" role="tab" aria-selected="false" aria-controls="configure-others-panel" data-content="configure-others-panel">Others</button>
+        </nav>
+        <section id="llm-license-panel" class="configure-content" role="tabpanel" aria-labelledby="llm-license-tab">
+        <section class="config-card" aria-labelledby="llm-config-title">
+          <h2 id="llm-config-title">Online LLM API</h2>
+            <section id="llm-config-list-view" class="config-list" aria-label="LLM API configurations">
+              <div class="config-list-header">
+                <strong>LLM Licenses</strong>
+                <button id="llm-config-add" type="button">Add</button>
+              </div>
+              <div id="llm-config-list" class="config-list-items"></div>
+            </section>
+            <form id="llm-config-form" class="config-form" hidden>
+              <div class="config-field full">
+                <div><button id="llm-config-back" type="button">Back to list</button></div>
+              </div>
+              <div class="config-field">
+                <label for="llm-provider">Provider</label>
+                <input id="llm-provider" name="provider" value="DeepSeek" autocomplete="off" required>
+              </div>
+              <div class="config-field">
+                <label for="llm-model">Model</label>
+                <input id="llm-model" name="model" placeholder="Model name" autocomplete="off">
+              </div>
+              <div class="config-field full">
+                <label for="llm-license-key">License Key / API Key</label>
+                <input id="llm-license-key" name="license_key" type="password" placeholder="Enter API license key" autocomplete="off" required>
+              </div>
+              <div class="config-field full">
+                <label for="llm-base-url">Base URL</label>
+                <input id="llm-base-url" name="base_url" value="https://api.deepseek.com" autocomplete="off" required>
+              </div>
+              <div class="config-actions">
+                <button class="primary" type="submit">Save Configuration</button>
+                <button id="llm-config-delete" class="danger" type="button" hidden>Delete</button>
+              </div>
+            </form>
+            <p id="config-status" role="status" aria-live="polite"></p>
+        </section>
+        </section>
+        <section id="configure-others-panel" class="configure-content" role="tabpanel" aria-labelledby="configure-others-tab" hidden>
+          <p>Other configuration tools will be available here.</p>
+        </section>
       </section>
     </main>
   </div>
 
   <script>
-    const tabButtons = document.querySelectorAll(".tab");
+    const tabButtons = document.querySelectorAll(".sidebar .tab");
     const tabPanels = document.querySelectorAll(".tab-panel");
 
     for (const tabButton of tabButtons) {
@@ -218,6 +381,155 @@
         }
       });
     }
+
+    function setupSectionTabs(tabs, contents) {
+      for (const selectedTab of tabs) {
+        selectedTab.addEventListener("click", () => {
+          for (const tab of tabs) {
+            tab.setAttribute("aria-selected", String(tab === selectedTab));
+          }
+          for (const content of contents) {
+            content.hidden = content.id !== selectedTab.dataset.content;
+          }
+        });
+      }
+    }
+
+    setupSectionTabs(document.querySelectorAll(".train-data-tab"), document.querySelectorAll(".train-data-content"));
+    setupSectionTabs(document.querySelectorAll(".configure-section-tab"), document.querySelectorAll(".configure-content"));
+
+    const llmConfigForm = document.querySelector("#llm-config-form");
+    const configStatus = document.querySelector("#config-status");
+    const configList = document.querySelector("#llm-config-list");
+    const configListView = document.querySelector("#llm-config-list-view");
+    const configAddButton = document.querySelector("#llm-config-add");
+    const configBackButton = document.querySelector("#llm-config-back");
+    const configDeleteButton = document.querySelector("#llm-config-delete");
+    const providerInput = document.querySelector("#llm-provider");
+    const licenseInput = document.querySelector("#llm-license-key");
+    const baseUrlInput = document.querySelector("#llm-base-url");
+    const modelInput = document.querySelector("#llm-model");
+    let selectedProvider = null;
+
+    function resetConfigForm() {
+      selectedProvider = null;
+      providerInput.value = "DeepSeek";
+      providerInput.disabled = false;
+      licenseInput.value = "";
+      licenseInput.required = true;
+      licenseInput.placeholder = "Enter API license key";
+      baseUrlInput.value = "https://api.deepseek.com";
+      modelInput.value = "";
+      configDeleteButton.hidden = true;
+      configStatus.textContent = "";
+      configListView.hidden = true;
+      llmConfigForm.hidden = false;
+      providerInput.focus();
+    }
+
+    function showConfigList() {
+      selectedProvider = null;
+      licenseInput.value = "";
+      llmConfigForm.hidden = true;
+      configListView.hidden = false;
+      configStatus.textContent = "";
+    }
+
+    async function loadLLMConfigs() {
+      try {
+        const response = await fetch("/api/configs");
+        if (!response.ok) throw new Error("Failed to load configurations.");
+        const configs = await response.json();
+        configList.replaceChildren();
+        for (const config of configs) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "config-list-item";
+          const provider = document.createElement("strong");
+          provider.textContent = config.provider;
+          const details = document.createElement("span");
+          details.textContent = [config.model, config.base_url].filter(Boolean).join(" · ");
+          button.append(provider, details);
+          button.addEventListener("click", () => selectLLMConfig(config));
+          configList.append(button);
+        }
+        if (configs.length === 0) {
+          const empty = document.createElement("p");
+          empty.textContent = "No LLM licenses configured yet.";
+          configList.append(empty);
+        }
+        return true;
+      } catch (error) {
+        configStatus.textContent = `Failed to load configurations: ${error.message}`;
+        return false;
+      }
+    }
+
+    function selectLLMConfig(config) {
+      selectedProvider = config.provider;
+      providerInput.value = config.provider;
+      providerInput.disabled = true;
+      licenseInput.value = "";
+      licenseInput.required = false;
+      licenseInput.placeholder = "Leave blank to keep the existing key";
+      baseUrlInput.value = config.base_url || "";
+      modelInput.value = config.model || "";
+      configDeleteButton.hidden = false;
+      configStatus.textContent = "";
+      configListView.hidden = true;
+      llmConfigForm.hidden = false;
+      modelInput.focus();
+    }
+
+    configAddButton.addEventListener("click", resetConfigForm);
+    configBackButton.addEventListener("click", showConfigList);
+    document.querySelector("#configure-tab").addEventListener("click", () => {
+      showConfigList();
+      loadLLMConfigs();
+    });
+
+    llmConfigForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const payload = {
+        provider: providerInput.value.trim(),
+        license_key: licenseInput.value || null,
+        base_url: baseUrlInput.value.trim(),
+        model: modelInput.value.trim() || null,
+      };
+      try {
+        const response = await fetch(
+          selectedProvider ? `/api/configs/${encodeURIComponent(selectedProvider)}` : "/api/configs",
+          {
+            method: selectedProvider ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+        );
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(result.detail || "Failed to save configuration.");
+        }
+        showConfigList();
+        if (await loadLLMConfigs()) configStatus.textContent = "Configuration saved.";
+      } catch (error) {
+        configStatus.textContent = error.message;
+      }
+    });
+
+    configDeleteButton.addEventListener("click", async () => {
+      if (!selectedProvider || !window.confirm(`Delete ${selectedProvider} configuration?`)) return;
+      try {
+        const response = await fetch(`/api/configs/${encodeURIComponent(selectedProvider)}`, { method: "DELETE" });
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(result.detail || "Failed to delete configuration.");
+        }
+        showConfigList();
+        if (await loadLLMConfigs()) configStatus.textContent = "Configuration deleted.";
+      } catch (error) {
+        configStatus.textContent = error.message;
+      }
+    });
 
     const chat = document.querySelector("#chat");
     const input = document.querySelector("#message");

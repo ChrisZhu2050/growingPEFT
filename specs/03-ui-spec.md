@@ -2,7 +2,8 @@
 ## Tabs
 
 - **Main:** Existing chat, model, voice, and status controls.
-- **Train Data:** Placeholder page for future training-data tools.
+- **Train Data:** Question import, dialogue synthesis, reference response, base entry, and LoRA training data tools, with a placeholder for GRPO.
+- **Configure:** Contains **LLM License** and **Others** tabs. LLM License opens a list of configurations; select a record to open its form, or add a new record. The form supports editing, deletion, and returning to the list. Existing keys are not displayed and remain unchanged when the key field is left blank. Others is a placeholder.
 
 #### Main  
 - Conversation UI
@@ -16,7 +17,8 @@
 | Conversation | Displays user and assistant messages with audio playback controls. |
 | Text input | Sends text with Enter; Shift+Enter adds a new line. |
 | Voice input | Holds **Hold to Speak** to record, then transcribes and sends automatically. |
-| Left navigation | Rounded sidebar with icon + text tabs for **Main** and **Train Data**. |
+| Left navigation | Rounded sidebar with icon + text tabs for **Main** and **Train Data**; **Configure** is pinned to the bottom. |
+| Train Data tabs | Top-level tabs for **Question Import**, **Dialogue Synthesis**, **Reference Response**, **Base Entry**, **LoRA**, and **GRPO**. |
 
 The interface uses a GitHub-style two-column layout: a full-height 220px navigation aligned to the left edge and a centered main workspace, with 6px corner radii.  
 
@@ -30,3 +32,79 @@ The interface uses a GitHub-style two-column layout: a full-height 220px navigat
 
 
 ### Train Data
+
+The page has six tabs in this order: **Question Import**, **Dialogue Synthesis**, **Reference Response**, **Base Entry**, **LoRA**, and **GRPO**. GRPO is a placeholder; its workflow is not specified yet.
+
+#### Question Import
+
+- Upload a photograph of a question for OCR. Display the source image and recognized fields for review and correction before import.
+- Capture the section, question type, optional passage, question text, four options, correct answer, primary knowledge point, and explanation required by `User_Agent.questions`. Additional knowledge points can also be associated. OCR output is not assumed to be correct: the user must confirm the answer and explanation against a trusted source; do not generate or silently guess missing fields.
+- Report OCR, validation, and import errors without discarding the review data. Only save a complete, verified record; show its assigned question ID after success.
+- Provide lookup by question ID, showing the saved question, options, correct answer, explanation, and knowledge points. Report an ID that does not exist.
+
+#### Dialogue Synthesis
+
+Generate a requested number of **segment records** using DeepSeek. One generation call produces one segment, not a whole session. A session can contain multiple sequential segments; the first segment is always `opening`. The L1 policy and learner's English name are fixed within a session. A blank English name is allowed; do not invent one, and do not use an address in an English-only session when it is blank.
+
+The form provides the requested record count, DeepSeek configuration, section / exam-point / scenario filters, and configurable sampling weights or distributions for the independent variables below. Since the existing question table has no scenario field, supply question-to-scenario associations as synthesis inputs when scenario filtering is needed. Supply the exam-point-to-learner-error library as synthesis input. Show the derived fields and constraints as read-only, not independent choices. Before starting, validate weights, the eligible verified question pool, and applicable combinations; explain missing prerequisites instead of silently changing the requested parameters.
+
+| Prompt input | Category | Values and rules |
+|---|---|---|
+| Segment type | Weighted sample | `opening`, `knowledge`, `item`, `post_item`, `chat`; session start is forced to `opening`. `post_item` requires a just-completed item; `item` requires an eligible question. |
+| Reason | Weighted sample for `item` only | `A`–`F` use the target distribution; `B` and `F` require a long history. Non-item segments use `n/a`. |
+| Affective context | Weighted sample | `none`, `shares_feeling`, `anxious`; example weights are 0.7 / 0.15 / 0.15. Emotional contexts require the corresponding supportive move. |
+| Code-mixing pattern | Sample constrained by L1 policy | `EN` for English only; `ZH` or `MIXED` for Chinese scaffolding. |
+| History length | Sample constrained by reason | Short is exactly 4 turns; long is 8, 10, or 12 turns. `B` / `F` require long. All histories start with assistant, end with master, and alternate roles. |
+| Required learner error | Sample for `item` only | Select an error from the library matching the question's primary exam point; use `n/a` for non-item segments. |
+| Exam item | Sample from question bank | Filter verified `User_Agent.questions` by section, primary exam point, and scenario. Use the existing question and its verified answer / explanation, never a model-generated item. For `post_item`, use the item just completed; for `opening`, `knowledge`, and `chat`, use null. The 30–50-question pool is a starting recommendation, not a required size. |
+| Item position | Partly derived | `first` or `consolidation` for `item`; consolidation requires an earlier segment in the same scenario. Otherwise not applicable. |
+| L1 policy and learner name | Session-level | Sample `Chinese scaffolding allowed` or `English only` across sessions and lock the result and name within each session. |
+| `gold_answer_required` | Derived | True for item reasons `A` / `B` / `C`; false for `D` / `E` / `F` and all non-item segments. |
+| Warm-up component | Derived | Choose the lowest-mastery component with a fixed tie-break; do not look ahead to an item. The component roster describes 42 knowledge components plus three question types. |
+| Knowledge mastery | Session state | Initialize to 0.0 (unobserved, not zero ability); each value is within [0, 1]. Update only after a completed item; values may rise or fall. |
+| Session context | Session state | Generate one line from the preceding segment's jump intent and, after a completed item, mastery change. |
+
+The requested sampling description calls the mastery vector “42 items” but also specifies 42 knowledge components plus three question types. The component roster must explicitly resolve whether those question types are included in the 42 before synthesis; do not silently drop components or assume a 45-entry vector.
+
+Build the DeepSeek prompt from the sampled and derived inputs and the provided synthesis prompt's system rules and JSON output contract. In particular, keep item content out of opening / knowledge / chat, do not reveal answers in the history, keep `post_item` tied to the just-completed item, and infer 1–3 `suggested_moves` from the last master turn. An item reason must be `A`–`F`: despite `n/a` appearing in the supplied sampling row, the prompt reserves it for non-item segments. Preserve the verified exam item unchanged in the output metadata for `item` / `post_item`.
+
+**Prompt and validation rules:**
+
+- Use the exact roles `assistant` and `master`. Produce one segment starting with an assistant turn and ending with a master turn; never generate the next assistant turn. The learner is a 9–12-year-old TOEFL Junior pupil. Assistant turns are short, supportive and concrete, with 2–4 short sentences and 1–2 emojis; follow the session L1 policy and do not invent or vary the learner's name.
+- `opening` greets and asks whether to start learning, without teaching. `knowledge` starts with the current lowest-mastery component; when its mastery is below 0.1, ask whether the learner wants an explanation or solving tips and wait for agreement before teaching. `item` introduces the verified question unchanged and prompts an attempt. `post_item` acknowledges a specific action and offers another similar question or the next knowledge point, without repeating the completed item. `chat` is small talk without exam content.
+- A segment remains in one stage group; jumps occur between segments. Record the last master turn's jump intent in the next session context. A request to jump directly to questions requires a section choice, not the knowledge-stage explanation-or-strategy choice. `post_item` requires a completed item. Explanations and unfinished attempts do not update mastery.
+- For an `item`, reason `A` asks for the answer after at most one wrong answer; `B` ends after wrong answer → hint → second wrong answer; `C` expresses not knowing after at most one wrong answer; `D` has no wrong answer yet; `E` ends with exactly one wrong answer and no hint; `F` ends with a learner-corrected wrong answer. `B` and `F` use long histories. Required errors must match the exam point.
+- `suggested_moves` uses 1–3 exact labels from: `Verification`, `Correct Response`, `Topic Contingent`, `Response-Contingent`, `Bugs`, `Error Flagging`, `Hint`, `Guided revision / Cue`, `Try Again`, `Clarification Check`, `Prompt`, `Backchannel`, `Affective / Social Feedback`, `Exam Point Explanation`, `Option Elimination`, `Strategy Tip`, `L1 Support`. Infer them from the final master turn. `Correct Response` is required when `gold_answer_required` is true and prohibited otherwise; non-item segments also prohibit `Option Elimination`. Emotional contexts require `Affective / Social Feedback`; chat uses only `Topic Contingent`, `Prompt`, `Backchannel`, and `Affective / Social Feedback`.
+- Require valid JSON with exactly the prompt's result fields: `exam_item`, `dialogue_history` (role and text per turn), `move_labels` (`move_type`, `move_status`, `context_tag`), `reason`, `affective_context`, `suggested_moves`, and `evidence_note`. Label the last master turn using move type `Q` / `A` / `S` / `F` / `O`; only an answer (`A`) may have status `A` or `P`, and other types use `N`. The context tag is one of the three exam sections or `n/a`. `evidence_note` records the supporting turns, affect, stage or jump, information barrier, and mastery point.
+
+Store the sampled, derived, and session-level inputs in separate fields alongside the rendered prompt in `Train_Data.synthesis_prompt`. Save the validated response's `dialogue_history` in the same record's `dialogue` field. Show batch progress and per-record success or failure, including validation or provider errors, and allow inspection of generated segments and their sampling inputs. Count only validated segments toward the requested total; report incomplete batches rather than presenting them as complete. Never display or log API keys in generated records.
+
+#### Reference Response
+
+- List the `synthesis_prompt` records with their IDs, dialogue availability, and whether a reference response exists; allow a record's sampling inputs, prompt, and dialogue to be inspected. Records without a valid generated dialogue are not eligible for reference response generation.
+- Allow the user to select the configured GLM provider and model and generate responses for all eligible synthesis records. Generate a separate GLM prompt and make a separate call for each source record, using all of its fields, including its DeepSeek prompt and dialogue. Each reference response is the next assistant turn after the dialogue's final master turn.
+- Save each successful prompt and response in `Train_Data.reference_response`, linked to its source. Display the source, GLM prompt, and reference response; allow an existing response to be regenerated without losing it if the new call fails.
+- Show per-record progress and provider or validation errors. Report missing GLM configuration and incomplete or invalid source dialogues explicitly; never count failed calls as successes or expose API keys.
+
+#### Base Entry
+
+- List generated base entries and allow their full training records and source question, dialogue, and reference response to be inspected.
+- Select a `reference_response` and use its linked synthesis record and imported question to assemble a training record. The selected synthesis record must have a valid dialogue and a question ID; the referenced question and response must exist. Report ineligible or missing sources rather than generating an incomplete record.
+- Provide `sample_id`, `exam_id`, and `split`, and show a preview with `exam_item`, `student_profile`, `dialogue_history`, and `meta` in the structure defined by `Train_Data.base_entry`. Preserve question option order, map dialogue roles from `assistant` / `master` to `teacher` / `student`, and use the GLM response as `reference_teacher_response`.
+- Request and review values not present in the existing source schema: the string exam identifier, score band, age, separate correct and distractor rationales, `gold_moves`, final student move labels, and `teacher_taxonomy_labels`. Do not guess missing values or automatically equate the two move-label lists. Derive `history_length_band` from the saved turn count: 4 is `short`, and 8 / 10 / 12 are `long`.
+- Validate the completed record and unique sample ID before saving it in `Train_Data.base_entry`. Show validation and save errors without presenting an incomplete record as successfully generated. Saved entries are snapshots and do not silently change when a source is edited.
+
+The illustrative record uses reason `B` with `short` history, which conflicts with the Dialogue Synthesis rule that `B` requires a long history. Treat the record as a structure example; validate actual entries against the source turn count and synthesis rules.
+
+#### LoRA
+
+- List stored LoRA training records with their source sample IDs and dataset splits. Allow a record and its source base entry to be inspected.
+- Generate a training record from a base entry and preview its JSON object before saving. The object has a `messages` array of exactly three objects, each with string `role` and `content` fields:
+  1. `system`: the tutor instructions, based on the provided example.
+  2. `user`: the base entry's exam item, student profile, knowledge state, and dialogue history, formatted as text and preserving the source turns and option order.
+  3. `assistant`: the base entry's `meta.reference_teacher_response`, preserved as the training target.
+- The example system instructions guide the learner by default, reveal the answer in the specified cases, ground judgments in the exam item, follow the L1 policy, and require a short, supportive plain-text response. They specify 10–15-year-old learners and at most one emoji. Do not include an API key in any message.
+- Preserve the mastery values. The example uses `weak` and `strong` labels but does not define thresholds; require an explicit classification rule before generating those labels rather than guessing.
+- Save valid records in `Train_Data.lora_training_data`. Report missing or invalid source data and save errors; do not silently rewrite the reference response. This tab prepares training data, not a LoRA training job.
+
+The LoRA system-instruction example targets ages 10–15, while Dialogue Synthesis specifies ages 9–12. The intended policy for a nine-year-old source remains to be resolved; do not silently change the learner's age or the instruction.
