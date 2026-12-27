@@ -1,5 +1,7 @@
 # 02 - SQLite Database Design
 
+Both local databases use SQLCipher. The password unlocks the files, not a SQLite administrator account; Windows DPAPI protects the locally stored key. Migration retains plaintext backups, which require separate protection or manual removal after verification. See the [database setup instructions](../README.md#database-protection).
+
 ### Database: `User_Agent`
 
 ## 1. `users`
@@ -75,6 +77,8 @@ Enable SQLite foreign-key enforcement on every connection. The application updat
 
 ### Database: `Train_Data`  
 
+The workflow is `User_Agent.questions` → `synthesis_prompt` → `reference_response` → `base_entry` → `lora_training_data` / `grpo_training_data`. One selected question may produce multiple synthesis records. Each synthesis record has at most one reference response, and each reference response has at most one base entry; incomplete stages have no downstream record yet.
+
 ## 1. `config`
 
 | Column | Type | Constraints | Description |
@@ -98,7 +102,7 @@ The primary key allows one credential configuration per provider. A provider con
 | `code_mixing_pattern` | TEXT | NOT NULL; `EN`, `MIXED`, or `ZH` | Sampled language pattern, constrained by L1 policy. |
 | `history_length` | INTEGER | NOT NULL; `4`, `8`, `10`, or `12` | Sampled number of dialogue turns. |
 | `required_learner_error` | TEXT | NOT NULL | Error sampled for the question's exam point; `n/a` for non-item segments. |
-| `question_id` | INTEGER | Optional | ID in `User_Agent.questions`; current question for `item`, just-completed question for `post_item`, otherwise null. |
+| `question_id` | INTEGER | NOT NULL | Selected source question ID in `User_Agent.questions`. |
 | `scenario` | TEXT | Optional | Scenario associated with the selected question when provided. |
 | `item_position` | TEXT | `first` or `consolidation` for `item`; null otherwise | Position of the item in the scenario. |
 | `l1_policy` | TEXT | NOT NULL; `Chinese scaffolding allowed` or `English only` | Session-level language policy. |
@@ -110,11 +114,11 @@ The primary key allows one credential configuration per provider. A provider con
 | `prompt` | TEXT | NOT NULL | Complete rendered prompt corresponding to these variables. |
 | `dialogue` | TEXT | Optional; valid JSON array when present | DeepSeek's generated `dialogue_history`, with `role` and `text` for each turn. |
 
-This table is proposed; it is not yet implemented. Each row stores one set of sampled variables, the derived and session-level inputs, the corresponding DeepSeek prompt, and the resulting dialogue. `dialogue` is null until a valid response is received; validate the response before saving its `dialogue_history`. The mastery vector remains a JSON object because it contains multiple component-value pairs; each value must be between 0 and 1.
+The local SQLite schema implements this table. Each row stores one set of sampled variables, the derived and session-level inputs, the corresponding DeepSeek prompt, and the resulting dialogue. `dialogue` is null until a valid response is received; validate the response before saving its `dialogue_history`. The mastery vector remains a JSON object because it contains multiple component-value pairs; each value must be between 0 and 1.
 
-For `item` segments, reason is `A`–`F`, a question and item position are required, and the learner error must match the question's primary exam point. For `post_item`, use the just-completed question; for other non-item segments, question ID is null. Reasons `B` and `F` require a long history (8, 10, or 12 turns). Set `gold_answer_required` to `1` only for item reasons `A`, `B`, and `C`; otherwise set it to `0`. Consolidation requires an earlier segment in the same scenario. Validate these and the remaining relationships according to the Dialogue Synthesis UI specification.
+For `item` segments, reason is `A`–`F`, an item position is required, and the learner error must match the selected question's primary exam point. For `post_item`, the selected question must be the just-completed question. `question_id` links every segment to its selected source question, but the model input `exam_item` is null for `opening`, `knowledge`, and `chat` so that question content does not leak into those segments. Reasons `B` and `F` require a long history (8, 10, or 12 turns). Set `gold_answer_required` to `1` only for item reasons `A`, `B`, and `C`; otherwise set it to `0`. Consolidation requires an earlier segment in the same scenario. Validate these and the remaining relationships according to the Dialogue Synthesis UI specification.
 
-Questions remain solely in the existing `User_Agent.questions` table. When a question ID is present, the application checks that it exists there; SQLite cannot enforce a foreign key across databases. None of the sampled variables or the prompt may contain API credentials.
+Questions remain solely in the existing `User_Agent.questions` table. The application verifies the selected question exists; SQLite cannot enforce a foreign key across databases. Prevent deletion of a question while synthesis records reference it, or report a missing question explicitly if it was removed externally. None of the sampled variables or the prompt may contain API credentials.
 
 ## 3. `reference_response`
 
@@ -126,7 +130,7 @@ Questions remain solely in the existing `User_Agent.questions` table. When a que
 | `prompt` | TEXT | NOT NULL | Complete rendered prompt sent to GLM for this source record. |
 | `response` | TEXT | NOT NULL | Reference response returned by GLM. |
 
-This table is proposed; it is not yet implemented. Generate one reference response per eligible `synthesis_prompt` record. Construct its GLM prompt from **all fields** of that source record, including the sampled and derived values, DeepSeek prompt, and generated dialogue. A source must have a valid, non-null `dialogue` before generation. The generated reference response is the next assistant turn after the final master turn in that dialogue.
+The local SQLite schema implements this table. Generate one reference response per eligible `synthesis_prompt` record. Construct its GLM prompt from **all fields** of that source record, including the sampled and derived values, DeepSeek prompt, and generated dialogue. A source must have a valid, non-null `dialogue` before generation. The generated reference response is the next assistant turn after the final master turn in that dialogue.
 
 Save the source ID, GLM model, rendered prompt, and nonempty response together after a successful call. A failed or invalid generation must be reported and must not overwrite an existing response. Regenerating a record replaces its existing reference response only after the new call succeeds. Enable SQLite foreign-key enforcement on every Train Data connection, and prevent deletion of a synthesis record while its reference response exists. Neither prompt nor response may contain API credentials.
 
@@ -135,7 +139,7 @@ Save the source ID, GLM model, rendered prompt, and nonempty response together a
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `sample_id` | TEXT | Primary key | Unique training sample ID. |
-| `reference_response_id` | INTEGER | NOT NULL; foreign key to `reference_response.id` | Source reference response; its synthesis record supplies the dialogue and question ID. |
+| `reference_response_id` | INTEGER | NOT NULL; unique; foreign key to `reference_response.id` | Source reference response; its synthesis record supplies the dialogue and question ID. |
 | `exam_id` | TEXT | NOT NULL | Exam identifier in the training record. |
 | `split` | TEXT | NOT NULL | Dataset split, for example `train`. |
 | `exam_item` | TEXT | NOT NULL; valid JSON object | Snapshot of the question and its explanations. |
@@ -143,9 +147,9 @@ Save the source ID, GLM model, rendered prompt, and nonempty response together a
 | `dialogue_history` | TEXT | NOT NULL; valid JSON array | Dialogue turns in training-record role names. |
 | `meta` | TEXT | NOT NULL; valid JSON object | Reason, labels, reference response, and related metadata. |
 
-This table is proposed; it is not yet implemented. Generate an entry from a `reference_response`, its linked `synthesis_prompt`, and the corresponding `User_Agent.questions` record. Only source records with an existing question, valid dialogue, and reference response can produce this question-based structure. The application checks the cross-database question reference; SQLite cannot enforce it. Retain the completed fields as a snapshot; changes to source records do not silently alter an existing entry.
+The local SQLite schema implements this table. Generate an entry from a `reference_response`, its linked `synthesis_prompt`, and the corresponding `User_Agent.questions` record. Only source records with an existing question, valid dialogue, and reference response can produce this question-based structure. The application checks the cross-database question reference; SQLite cannot enforce it. Retain the completed fields as a snapshot; changes to source records do not silently alter an existing entry.
 
-Validate required fields and source relationships before saving, and prevent deletion of a referenced `reference_response` while an entry exists.
+The unique reference response link, together with the unique `reference_response.synthesis_prompt_id`, enforces at most one base entry per reference response and synthesis record. Validate required fields and source relationships before saving, and prevent deletion of a referenced `reference_response` while an entry exists.
 
 ## 5. `lora_training_data`
 
@@ -155,4 +159,17 @@ Validate required fields and source relationships before saving, and prevent del
 | `sample_id` | TEXT | NOT NULL; foreign key to `base_entry.sample_id` | Source training base entry. |
 | `messages` | TEXT | NOT NULL; valid JSON array | Generated chat messages for LoRA training. |
 
-This table is proposed; it is not yet implemented. Each record is generated from a base entry and stores the `messages` array of a training object. It contains, in order, one `system` message, one `user` message with the question, learner profile and dialogue history, and one `assistant` message containing the base entry's reference response. Each message has `role` and `content` strings. Validate the structure and required source values before saving; do not silently change the reference response. The base entry supplies the dataset split. Enable foreign-key enforcement and prevent deletion of a base entry while training records reference it.
+The local SQLite schema implements this table. Each record stores the LoRA training object as a JSON `messages` array containing exactly three objects, in order: `system`, `user`, and `assistant`. Each object has string `role` and `content` fields. The `system` content contains the tutor instructions; `user` contains the exam item, learner profile (including the English name when supplied), and dialogue history; `assistant` contains the base entry's reference response. Read the English name from the linked synthesis record when rendering the user content. The base entry supplies the dataset split. Validate the structure and required source values before saving; do not silently change the reference response. Enable foreign-key enforcement and prevent deletion of a base entry while training records reference it.
+
+## 6. `grpo_training_data`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | INTEGER | Primary key | GRPO training record ID. |
+| `sample_id` | TEXT | NOT NULL; foreign key to `base_entry.sample_id` | Source training base entry. |
+| `prompt` | TEXT | NOT NULL; valid JSON array | Model-facing `system` and `user` messages. |
+| `hidden` | TEXT | NOT NULL; valid JSON object | Ground truth and metadata for reward evaluation. |
+
+The local SQLite schema implements this table. Generate each record from a base entry and its linked synthesis data. The exported object contains only `prompt` and `hidden`; the table ID, source link, and dataset split are not included. The split comes from the base entry. Store the generated fields as a snapshot, validate them before saving, and prevent deletion of a referenced base entry.
+
+`prompt` contains exactly two `{role, content}` objects, in order: `system` and `user`. The system content must be byte-for-byte identical to the shared LoRA/SFT system content. `hidden` contains the sample and exam IDs, segment and sampling labels, exam answer and rationales, and learner profile for reward evaluation. The full expected structure and generation rules are described in the [UI specification](./03-ui-spec.md#grpo). Do not send `hidden` to the model as part of the prompt.

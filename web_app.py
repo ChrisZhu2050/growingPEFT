@@ -1,10 +1,13 @@
 import gc
+import io
 import json
 import logging
+import os
 import sqlite3
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from time import perf_counter
 from threading import Lock, RLock, Thread
 from typing import Literal
@@ -12,37 +15,58 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
 import torch
+import psutil
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoProcessor, AutoTokenizer, Qwen3VLForConditionalGeneration
 
 from services.base_options import MODELS, SYSTEM_PROMPT, render
+from services import training_db
+from services.training_api import router as training_router
+from services.training_workflow import router as workflow_router
 
 
 WEB_DIR = Path(__file__).parent / "web"
 TRAIN_DATA_DB = Path(__file__).parent / "data" / "Train_Data.db"
 logger = logging.getLogger(__name__)
+VISION_MODEL_KEY = "qwen-vl"
+VISION_MODEL_ID = "Qwen/Qwen3-VL-4B-Instruct"
+VISION_MODEL_PATH = Path(__file__).parent / "data" / "models" / "Qwen3-VL-4B-Instruct"
+OCR_MAX_NEW_TOKENS = 1536
 
 
 def init_train_data_db():
-    TRAIN_DATA_DB.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(TRAIN_DATA_DB) as connection:
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS config (
-                provider TEXT PRIMARY KEY,
-                license_key TEXT NOT NULL,
-                base_url TEXT NOT NULL,
-                model TEXT,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
+    training_db.initialize()
+
+
+@contextmanager
+def config_connection():
+    with training_db.connect() as connection:
+        yield connection
 
 
 def _trace_id_or_default(trace_id):
     return trace_id if isinstance(trace_id, str) and trace_id else "-"
+
+
+def _available_gpu_memory(device):
+    free, _ = torch.cuda.mem_get_info(device)
+    if os.name != "nt":
+        return free
+    try:
+        uuid = str(torch.cuda.get_device_properties(device).uuid)
+        if not uuid.startswith("GPU-"):
+            uuid = "GPU-" + uuid
+        result = subprocess.run(
+            ["nvidia-smi", f"--id={uuid}", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+        return min(free, int(result.stdout.strip()) * 1024 ** 2)
+    except (AttributeError, OSError, subprocess.SubprocessError, ValueError) as error:
+        logger.warning("Could not verify available GPU memory; using CPU for the vision model: %s", error)
+        return 0
 
 
 @asynccontextmanager
@@ -53,6 +77,8 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="GrowingPEFT Tutor", lifespan=lifespan)
+app.include_router(training_router)
+app.include_router(workflow_router)
 
 
 class ChatMessage(BaseModel):
@@ -86,6 +112,7 @@ class ModelRuntime:
         self._status_lock = Lock()
         self._model = None
         self._tokenizer = None
+        self._processor = None
         self._model_key = None
         self._loading = True
         self._load_error = None
@@ -100,7 +127,7 @@ class ModelRuntime:
             }
 
     def start(self, model_key):
-        if model_key not in MODELS:
+        if model_key not in MODELS and model_key != VISION_MODEL_KEY:
             raise HTTPException(status_code=400, detail="Unknown model name.")
 
         with self._lock:
@@ -114,19 +141,43 @@ class ModelRuntime:
             self._unload()
             with self._status_lock:
                 self._model_key = model_key
-            model_id = MODELS[model_key]
             try:
-                tokenizer = AutoTokenizer.from_pretrained(model_id)
-                if tokenizer.chat_template is None:
-                    tokenizer = AutoTokenizer.from_pretrained(MODELS["qwen"])
+                processor = None
+                if model_key == VISION_MODEL_KEY:
+                    model_source = (
+                        str(VISION_MODEL_PATH) if all((VISION_MODEL_PATH / name).is_file() for name in (
+                            "config.json", "model.safetensors.index.json",
+                            "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
+                        )) else VISION_MODEL_ID
+                    )
+                    processor = AutoProcessor.from_pretrained(
+                        model_source, size={"shortest_edge": 65536, "longest_edge": 2097152},
+                    )
+                    tokenizer = processor.tokenizer
+                    gib = 1024 ** 3
+                    memory: dict[int | str, int] = {"cpu": max(1, psutil.virtual_memory().available - 2 * gib)}
+                    if torch.cuda.is_available():
+                        device = torch.cuda.current_device()
+                        free_gpu = _available_gpu_memory(device)
+                        if free_gpu > 4 * gib:
+                            memory[device] = free_gpu - 3 * gib
+                    model = Qwen3VLForConditionalGeneration.from_pretrained(
+                        model_source, dtype=torch.bfloat16, device_map="auto",
+                        max_memory=memory, use_kernels=False,
+                    )
+                else:
+                    model_id = MODELS[model_key]
+                    tokenizer = AutoTokenizer.from_pretrained(model_id)
+                    if tokenizer.chat_template is None:
+                        tokenizer = AutoTokenizer.from_pretrained(MODELS["qwen"])
 
-                dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-                model = AutoModelForCausalLM.from_pretrained(
-                    model_id,
-                    torch_dtype=dtype,
-                    device_map="auto",
-                    use_kernels=False,
-                )
+                    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+                    model = AutoModelForCausalLM.from_pretrained(
+                        model_id,
+                        torch_dtype=dtype,
+                        device_map="auto",
+                        use_kernels=False,
+                    )
             except Exception as error:
                 with self._status_lock:
                     self._loading = False
@@ -135,6 +186,7 @@ class ModelRuntime:
 
             with self._status_lock:
                 self._tokenizer = tokenizer
+                self._processor = processor
                 self._model = model
                 self._loading = False
             return self.status()
@@ -150,6 +202,7 @@ class ModelRuntime:
     def _unload(self):
         self._model = None
         self._tokenizer = None
+        self._processor = None
         self._model_key = None
         gc.collect()
         if torch.cuda.is_available():
@@ -221,6 +274,60 @@ class ModelRuntime:
                 token_count / (generation_ms / 1000) if generation_ms else 0,
             )
             return reply
+
+    def recognize_question(self, image_data):
+        if not self._lock.acquire(blocking=False):
+            raise HTTPException(429, "The local model is busy. Wait for the current task to finish.")
+        try:
+            if (self._model is None or self._tokenizer is None or self._processor is None
+                    or self._model_key != VISION_MODEL_KEY):
+                raise HTTPException(409, "Load Qwen3-VL-4B to recognize question images.")
+            try:
+                with Image.open(io.BytesIO(image_data)) as image:
+                    if image.width * image.height > 25_000_000:
+                        raise HTTPException(400, "Image exceeds the 25 megapixel limit. Resize it and try again.")
+                    photograph = ImageOps.exif_transpose(image).convert("RGB")
+            except Image.DecompressionBombError as error:
+                raise HTTPException(400, "Image exceeds the 25 megapixel limit. Resize it and try again.") from error
+            except (UnidentifiedImageError, OSError) as error:
+                raise HTTPException(400, "Could not read the image. Upload a valid image and try again.") from error
+
+            messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": photograph},
+                    {"type": "text", "text": (
+                        "Transcribe every printed question and all printed answer options in this image, "
+                        "in their original order. Ignore handwritten notes, circles and student markings "
+                        "where you can distinguish them from print. Preserve the wording and numbering. "
+                        "Mark unreadable text as [unclear]; do not guess, solve the questions, or add explanations. "
+                        "Output only the transcription."
+                    )},
+                ],
+            }]
+            try:
+                encoded = self._processor.apply_chat_template(
+                    messages, tokenize=True, add_generation_prompt=True,
+                    return_dict=True, return_tensors="pt",
+                ).to(self._model.device)
+                with torch.inference_mode():
+                    output = self._model.generate(
+                        **encoded, max_new_tokens=OCR_MAX_NEW_TOKENS, do_sample=False,
+                        pad_token_id=self._tokenizer.eos_token_id,
+                    )
+                generated = output[0][encoded.input_ids.shape[1]:]
+                text = self._processor.batch_decode(
+                    [generated], skip_special_tokens=True, clean_up_tokenization_spaces=False,
+                )[0].strip()
+            except torch.cuda.OutOfMemoryError as error:
+                torch.cuda.empty_cache()
+                raise HTTPException(503, "Not enough GPU memory for image recognition. Stop other models and retry.") from error
+            except (RuntimeError, ValueError) as error:
+                logger.exception("Local vision-model recognition failed.")
+                raise HTTPException(502, "Local image recognition failed. Check the web service logs.") from error
+            return {"text": text, "lines": [], "truncated": len(generated) >= OCR_MAX_NEW_TOKENS}
+        finally:
+            self._lock.release()
 
 
 class LocalSpeechRecognizer:
@@ -349,6 +456,7 @@ class LocalSpeechSynthesizer:
 
 
 runtime = ModelRuntime()
+app.state.ocr_runtime = runtime
 speech_recognizer = LocalSpeechRecognizer()
 speech_synthesizer = LocalSpeechSynthesizer()
 
@@ -371,7 +479,7 @@ def _service_status(url):
 
 def _preload_default_model():
     try:
-        runtime.start("tact")
+        runtime.start(VISION_MODEL_KEY)
     except Exception:
         logger.exception("Failed to preload the default chat model.")
 
@@ -389,6 +497,11 @@ def index():
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.get("/training.js")
+def training_script():
+    return FileResponse(WEB_DIR / "training.js", media_type="application/javascript")
+
+
 @app.get("/api/status")
 def status():
     result = runtime.status()
@@ -402,7 +515,7 @@ def status():
 @app.get("/api/configs")
 def list_llm_configs():
     init_train_data_db()
-    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+    with config_connection() as connection:
         rows = connection.execute(
             """
             SELECT provider, base_url, model, updated_at
@@ -432,7 +545,7 @@ def create_llm_config(request: LLMConfigRequest):
     init_train_data_db()
     updated_at = datetime.now(timezone.utc).isoformat()
     try:
-        with sqlite3.connect(TRAIN_DATA_DB) as connection:
+        with config_connection() as connection:
             connection.execute(
                 """
                 INSERT INTO config (provider, license_key, base_url, model, updated_at)
@@ -454,7 +567,7 @@ def update_llm_config(provider: str, request: LLMConfigRequest):
 
     init_train_data_db()
     updated_at = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+    with config_connection() as connection:
         existing = connection.execute(
             "SELECT 1 FROM config WHERE provider = ?",
             (provider,),
@@ -485,7 +598,7 @@ def update_llm_config(provider: str, request: LLMConfigRequest):
 @app.delete("/api/configs/{provider}")
 def delete_llm_config(provider: str):
     init_train_data_db()
-    with sqlite3.connect(TRAIN_DATA_DB) as connection:
+    with config_connection() as connection:
         cursor = connection.execute("DELETE FROM config WHERE provider = ?", (provider.strip(),))
     if cursor.rowcount == 0:
         raise HTTPException(status_code=404, detail="Configuration not found.")

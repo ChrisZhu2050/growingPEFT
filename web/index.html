@@ -105,6 +105,21 @@
       padding: 16px 0 0;
     }
     .train-data-content[hidden], .configure-content[hidden] { display: none; }
+    .train-data-content { overflow: auto; }
+    .training-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .training-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .training-field.full { grid-column: 1 / -1; }
+    .training-field input, .training-field select, .training-field textarea { width: 100%; }
+    .training-field input[type="checkbox"] { width: auto; }
+    .training-field textarea { min-height: 65px; resize: vertical; }
+    .training-block { margin-bottom: 16px; padding: 16px; border: 1px solid #d0d7de; border-radius: 6px; }
+    .training-block h2, .training-block h3 { margin: 0 0 12px; font-size: 16px; }
+    .training-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .training-list { display: flex; flex-direction: column; gap: 8px; }
+    .training-row { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+    .training-row .training-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .training-output { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f8fa; padding: 12px; border-radius: 6px; max-height: 360px; overflow: auto; }
+    .training-message { padding: 8px 0; color: #8250df; white-space: pre-wrap; }
     .config-card {
       padding: 18px;
       border: 1px solid #d0d7de;
@@ -262,6 +277,7 @@
 
         <section class="toolbar" aria-label="Model controls">
           <select id="model">
+            <option value="qwen-vl">Qwen3-VL-4B</option>
             <option value="tact">TACTutor</option>
             <option value="qwen">Qwen3.5-4B</option>
           </select>
@@ -296,22 +312,16 @@
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="grpo-panel" data-content="grpo-panel">GRPO</button>
         </nav>
         <section id="question-import-panel" class="train-data-content" role="tabpanel">
-          <p>Question Import tools will be available here.</p>
         </section>
         <section id="dialogue-synthesis-panel" class="train-data-content" role="tabpanel" hidden>
-          <p>Dialogue Synthesis tools will be available here.</p>
         </section>
         <section id="reference-response-panel" class="train-data-content" role="tabpanel" hidden>
-          <p>Reference Response tools will be available here.</p>
         </section>
         <section id="base-entry-panel" class="train-data-content" role="tabpanel" hidden>
-          <p>Base Entry tools will be available here.</p>
         </section>
         <section id="lora-panel" class="train-data-content" role="tabpanel" hidden>
-          <p>LoRA tools will be available here.</p>
         </section>
         <section id="grpo-panel" class="train-data-content" role="tabpanel" hidden>
-          <p>GRPO tools will be available here.</p>
         </section>
       </section>
 
@@ -1064,5 +1074,6 @@
     updateControls();
     refreshStatus();
   </script>
+  <script src="/training.js"></script>
 </body>
 </html>

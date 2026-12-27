@@ -2,7 +2,7 @@
 ## Tabs
 
 - **Main:** Existing chat, model, voice, and status controls.
-- **Train Data:** Question import, dialogue synthesis, reference response, base entry, and LoRA training data tools, with a placeholder for GRPO.
+- **Train Data:** Question import, dialogue synthesis, reference response, base entry, LoRA, and GRPO training data tools.
 - **Configure:** Contains **LLM License** and **Others** tabs. LLM License opens a list of configurations; select a record to open its form, or add a new record. The form supports editing, deletion, and returning to the list. Existing keys are not displayed and remain unchanged when the key field is left blank. Others is a placeholder.
 
 #### Main  
@@ -33,7 +33,9 @@ The interface uses a GitHub-style two-column layout: a full-height 220px navigat
 
 ### Train Data
 
-The page has six tabs in this order: **Question Import**, **Dialogue Synthesis**, **Reference Response**, **Base Entry**, **LoRA**, and **GRPO**. GRPO is a placeholder; its workflow is not specified yet.
+The page has six tabs in this order: **Question Import**, **Dialogue Synthesis**, **Reference Response**, **Base Entry**, **LoRA**, and **GRPO**.
+
+Their dependency chain is **Question Import → Dialogue Synthesis → Reference Response → Base Entry → LoRA / GRPO**. Users select the relevant upstream record before each generation step. Each synthesis dialogue has at most one reference response and one base entry; LoRA and GRPO are independent downstream outputs of the base entry.
 
 #### Question Import
 
@@ -42,11 +44,18 @@ The page has six tabs in this order: **Question Import**, **Dialogue Synthesis**
 - Report OCR, validation, and import errors without discarding the review data. Only save a complete, verified record; show its assigned question ID after success.
 - Provide lookup by question ID, showing the saved question, options, correct answer, explanation, and knowledge points. Report an ID that does not exist.
 
+**Local OCR:** Qwen3-VL-4B shares the loaded local chat model to transcribe question photographs. Initial model acquisition requires network access, but question images remain local. The model can misread, omit, or invent text and cannot reliably distinguish all annotations; review the photograph and verify answers and explanations manually. See the [README](../README.md#train-data) for setup.
+
+For comparison, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) is an Apache-2.0 local OCR engine with Windows installers and English language data; its documentation notes that [image quality and skew affect recognition](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html). A comparison against Qwen3-VL on actual photographed questions remains outstanding.
+
 #### Dialogue Synthesis
 
 Generate a requested number of **segment records** using DeepSeek. One generation call produces one segment, not a whole session. A session can contain multiple sequential segments; the first segment is always `opening`. The L1 policy and learner's English name are fixed within a session. A blank English name is allowed; do not invent one, and do not use an address in an English-only session when it is blank.
 
-The form provides the requested record count, DeepSeek configuration, section / exam-point / scenario filters, and configurable sampling weights or distributions for the independent variables below. Since the existing question table has no scenario field, supply question-to-scenario associations as synthesis inputs when scenario filtering is needed. Supply the exam-point-to-learner-error library as synthesis input. Show the derived fields and constraints as read-only, not independent choices. Before starting, validate weights, the eligible verified question pool, and applicable combinations; explain missing prerequisites instead of silently changing the requested parameters.
+- Provide a question selector with ID and details. A verified imported question must be selected before generating; associate every generated record with that selected question. One question may produce multiple records.
+- List saved `synthesis_prompt` records in this tab, including their IDs, source question, dialogue availability, and access to their sampled inputs, prompt, and dialogue. Report generation and save errors in the list or detail view.
+
+The form provides the requested record count, DeepSeek configuration, question selection, and configurable sampling weights or distributions for the independent variables below. Section / exam-point / scenario filters help find a question; since the existing question table has no scenario field, supply question-to-scenario associations as synthesis inputs when scenario filtering is needed. Supply the exam-point-to-learner-error library as synthesis input. Show the derived fields and constraints as read-only, not independent choices. Before starting, validate weights, the selected verified question, and applicable combinations; explain missing prerequisites instead of silently changing the requested parameters.
 
 | Prompt input | Category | Values and rules |
 |---|---|---|
@@ -56,7 +65,7 @@ The form provides the requested record count, DeepSeek configuration, section / 
 | Code-mixing pattern | Sample constrained by L1 policy | `EN` for English only; `ZH` or `MIXED` for Chinese scaffolding. |
 | History length | Sample constrained by reason | Short is exactly 4 turns; long is 8, 10, or 12 turns. `B` / `F` require long. All histories start with assistant, end with master, and alternate roles. |
 | Required learner error | Sample for `item` only | Select an error from the library matching the question's primary exam point; use `n/a` for non-item segments. |
-| Exam item | Sample from question bank | Filter verified `User_Agent.questions` by section, primary exam point, and scenario. Use the existing question and its verified answer / explanation, never a model-generated item. For `post_item`, use the item just completed; for `opening`, `knowledge`, and `chat`, use null. The 30–50-question pool is a starting recommendation, not a required size. |
+| Exam item | User-selected question | Select a verified `User_Agent.questions` record, using section, primary exam point, and scenario filters if needed. For `item`, supply the selected question and its verified answer / explanation, never a model-generated item. For `post_item`, the selected question must be the item just completed. For `opening`, `knowledge`, and `chat`, pass null as `exam_item` and do not expose question content in the prompt or dialogue. Retain the selected question ID as the record's source link for every segment. The 30–50-question pool is a starting recommendation, not a required size. |
 | Item position | Partly derived | `first` or `consolidation` for `item`; consolidation requires an earlier segment in the same scenario. Otherwise not applicable. |
 | L1 policy and learner name | Session-level | Sample `Chinese scaffolding allowed` or `English only` across sessions and lock the result and name within each session. |
 | `gold_answer_required` | Derived | True for item reasons `A` / `B` / `C`; false for `D` / `E` / `F` and all non-item segments. |
@@ -82,14 +91,14 @@ Store the sampled, derived, and session-level inputs in separate fields alongsid
 #### Reference Response
 
 - List the `synthesis_prompt` records with their IDs, dialogue availability, and whether a reference response exists; allow a record's sampling inputs, prompt, and dialogue to be inspected. Records without a valid generated dialogue are not eligible for reference response generation.
-- Allow the user to select the configured GLM provider and model and generate responses for all eligible synthesis records. Generate a separate GLM prompt and make a separate call for each source record, using all of its fields, including its DeepSeek prompt and dialogue. Each reference response is the next assistant turn after the dialogue's final master turn.
-- Save each successful prompt and response in `Train_Data.reference_response`, linked to its source. Display the source, GLM prompt, and reference response; allow an existing response to be regenerated without losing it if the new call fails.
+- Let the user select one or more eligible dialogue records and a configured GLM provider and model. Generate a separate GLM prompt and make a separate call for each selected source record, using all of its fields, including its DeepSeek prompt and dialogue. Each reference response is the next assistant turn after the dialogue's final master turn.
+- Save each successful prompt and response in `Train_Data.reference_response`, linked to its source. List saved responses for inspection and selection in Base Entry; display the source, GLM prompt, and reference response. Allow an existing response to be regenerated without losing it if the new call fails.
 - Show per-record progress and provider or validation errors. Report missing GLM configuration and incomplete or invalid source dialogues explicitly; never count failed calls as successes or expose API keys.
 
 #### Base Entry
 
 - List generated base entries and allow their full training records and source question, dialogue, and reference response to be inspected.
-- Select a `reference_response` and use its linked synthesis record and imported question to assemble a training record. The selected synthesis record must have a valid dialogue and a question ID; the referenced question and response must exist. Report ineligible or missing sources rather than generating an incomplete record.
+- Select a `reference_response` and use its linked synthesis record and imported question to assemble a training record. The selected synthesis record must have a valid dialogue and a question ID; the referenced question and response must exist. Each response and its synthesis record can have at most one base entry. Report ineligible, missing, or already-associated sources rather than generating an incomplete or duplicate record.
 - Provide `sample_id`, `exam_id`, and `split`, and show a preview with `exam_item`, `student_profile`, `dialogue_history`, and `meta` in the structure defined by `Train_Data.base_entry`. Preserve question option order, map dialogue roles from `assistant` / `master` to `teacher` / `student`, and use the GLM response as `reference_teacher_response`.
 - Request and review values not present in the existing source schema: the string exam identifier, score band, age, separate correct and distractor rationales, `gold_moves`, final student move labels, and `teacher_taxonomy_labels`. Do not guess missing values or automatically equate the two move-label lists. Derive `history_length_band` from the saved turn count: 4 is `short`, and 8 / 10 / 12 are `long`.
 - Validate the completed record and unique sample ID before saving it in `Train_Data.base_entry`. Show validation and save errors without presenting an incomplete record as successfully generated. Saved entries are snapshots and do not silently change when a source is edited.
@@ -99,12 +108,17 @@ The illustrative record uses reason `B` with `short` history, which conflicts wi
 #### LoRA
 
 - List stored LoRA training records with their source sample IDs and dataset splits. Allow a record and its source base entry to be inspected.
-- Generate a training record from a base entry and preview its JSON object before saving. The object has a `messages` array of exactly three objects, each with string `role` and `content` fields:
-  1. `system`: the tutor instructions, based on the provided example.
-  2. `user`: the base entry's exam item, student profile, knowledge state, and dialogue history, formatted as text and preserving the source turns and option order.
+- Select a base entry, generate a training record from it, and preview its JSON object before saving. The object has a `messages` array of exactly three objects, each with string `role` and `content` fields:
+  1. `system`: the personal TOEFL Junior companion instructions, based on the updated example for 9–12-year-old learners. Include its answer-reveal triggers, supportive teaching behavior, strict L1 policy, short plain-text output, and prohibition on exposing hidden metadata.
+  2. `user`: the base entry's exam item, learner L1 policy, English name when supplied, and dialogue history, formatted as text and preserving the source turns and option order. Read the name from the linked synthesis record.
   3. `assistant`: the base entry's `meta.reference_teacher_response`, preserved as the training target.
-- The example system instructions guide the learner by default, reveal the answer in the specified cases, ground judgments in the exam item, follow the L1 policy, and require a short, supportive plain-text response. They specify 10–15-year-old learners and at most one emoji. Do not include an API key in any message.
-- Preserve the mastery values. The example uses `weak` and `strong` labels but does not define thresholds; require an explicit classification rule before generating those labels rather than guessing.
+- Each message has exactly the keys `role` and `content`, and content is a string. The outer roles are `system`, `user`, and `assistant`; render the history inside the user content with `assistant` and `master` labels, mapping from the base entry's `teacher` and `student` roles. Follow the updated instructions' 9–12 age range, output 2–4 short sentences, and use 1–2 emojis. Do not include an API key in any message.
 - Save valid records in `Train_Data.lora_training_data`. Report missing or invalid source data and save errors; do not silently rewrite the reference response. This tab prepares training data, not a LoRA training job.
 
-The LoRA system-instruction example targets ages 10–15, while Dialogue Synthesis specifies ages 9–12. The intended policy for a nine-year-old source remains to be resolved; do not silently change the learner's age or the instruction.
+#### GRPO
+
+- List generated GRPO records with their source sample IDs and dataset splits; allow inspection of the prompt, hidden evaluation data, and source entry. Select a base entry, then generate and preview a record before saving to `Train_Data.grpo_training_data`.
+- Each exported record has two keys: `prompt`, an array containing exactly a `system` message followed by a `user` message, and `hidden`, an object used for reward evaluation. Each prompt message contains string `role` and `content` fields. The `system` content is the same shared LoRA/SFT system instruction, **byte-for-byte identical**; reuse the shared source rather than rewriting it. The user content contains the exam question and options, L1 policy, learner name when supplied, and dialogue history with `assistant` / `master` turn labels. Do not include the reference assistant response as a prompt message.
+- Populate `hidden` with `sample_id`, `exam_id`, `segment_type`, `reason`, `gold_answer_required` (boolean), `gold_moves`, `code_mixing`, `affective_context`, `history_length_band` (for example `short: 4` or `long: 8`), `move_labels`, `exam_item`, and `student_profile`. Use the source base entry and linked synthesis record; include the full mastery vector, warm-up component, and learner name in `student_profile`. `exam_item` includes section, passage, question, options, correct answer, `correct_answer_text`, exam point, and correct and distractor rationales. Derive `correct_answer_text` from the saved answer letter and corresponding option.
+- Preserve the specified numbered `gold_moves` representation (for example `2 Correct Response`); number the 17 synthesis move labels in the order listed in the Dialogue Synthesis codebook, starting at 1. Report unmappable labels rather than guessing. Derive the history length band and exact count from the dialogue and validate it against the synthesis rules. Do not invent missing metadata; report missing or inconsistent source data and save errors.
+- Keep `hidden` out of the model-facing prompt and do not expose correct-answer fields, rationales, or sampled labels in the rendered user content. The supplied dialogue remains intact; do not silently rewrite its turns. Never include API credentials. This tab prepares GRPO data rather than launching a training job.
