@@ -17,7 +17,7 @@
       width: 100%;
       height: 100vh;
       display: grid;
-      grid-template-columns: 220px minmax(0, 1fr);
+      grid-template-columns: 190px minmax(0, 1fr);
     }
     .sidebar {
       margin: 0 8px 0 0;
@@ -56,7 +56,7 @@
     }
     main {
       width: 100%;
-      max-width: 1060px;
+      max-width: 1440px;
       margin: 0 auto;
       height: 100vh;
       min-height: 520px;
@@ -83,7 +83,7 @@
       padding-bottom: 12px;
       border-bottom: 1px solid #d0d7de;
     }
-    .train-data-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .train-data-tabs { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
     .configure-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .train-data-tab, .configure-section-tab {
       min-height: 36px;
@@ -109,17 +109,98 @@
     .training-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
     .training-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
     .training-field.full { grid-column: 1 / -1; }
-    .training-field input, .training-field select, .training-field textarea { width: 100%; }
+    .training-field input:not([type="checkbox"]), .training-field select {
+      width: 100%;
+      height: 36px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      padding: 7px 10px;
+      background: #fff;
+      font: inherit;
+    }
+    .training-field textarea { width: 100%; }
     .training-field input[type="checkbox"] { width: auto; }
     .training-field textarea { min-height: 65px; resize: vertical; }
+    .knowledge-form textarea { height: 120px; min-height: 120px; }
+    .train-data-content .training-grid { grid-template-columns: minmax(0, 1fr); }
+    .train-data-content .training-field {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+    }
+    .train-data-content .training-field.check-field { display: block; }
+    .train-data-content .training-field.full { grid-column: 1 / -1; }
+    .train-data-content select[multiple] { height: auto; min-height: 120px; }
+    .train-data-content .form-block h2 {
+      margin: 16px 0 48px;
+      text-align: center;
+    }
+    .train-data-content .form-block {
+      margin-bottom: 32px;
+      padding-bottom: 32px;
+    }
+    .train-data-content .training-grid { gap: 16px; }
+    .train-data-content .training-actions { justify-content: center; margin-top: 32px; }
+    .train-data-content .form-block > form { display: block; }
     .training-block { margin-bottom: 16px; padding: 16px; border: 1px solid #d0d7de; border-radius: 6px; }
     .training-block h2, .training-block h3 { margin: 0 0 12px; font-size: 16px; }
     .training-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
     .training-list { display: flex; flex-direction: column; gap: 8px; }
     .training-row { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
     .training-row .training-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .training-output { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f8fa; padding: 12px; border-radius: 6px; max-height: 360px; overflow: auto; }
-    .training-message { padding: 8px 0; color: #8250df; white-space: pre-wrap; }
+    .knowledge-table-wrap { width: 100%; overflow-x: auto; }
+    .knowledge-table { width: 100%; min-width: 920px; border-collapse: collapse; }
+    .knowledge-table th, .knowledge-table td {
+      padding: 8px;
+      border: 1px solid #d0d7de;
+      text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+    .knowledge-table th { background: #f6f8fa; white-space: nowrap; }
+    .knowledge-pagination {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .knowledge-page-status { color: #59636e; font-size: 13px; }
+    .global-error {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 1000;
+      max-width: min(420px, calc(100vw - 32px));
+      padding: 10px 14px;
+      border: 1px solid #cf222e;
+      border-radius: 6px;
+      background: #fff;
+      color: #cf222e;
+      box-shadow: 0 2px 8px rgba(27, 31, 36, 0.15);
+      overflow-wrap: anywhere;
+    }
+    .global-error[hidden] { display: none; }
+    #training-preview-dialog {
+      width: min(760px, calc(100vw - 32px));
+      max-height: 82vh;
+      padding: 18px;
+      border: 1px solid #d0d7de;
+      border-radius: 8px;
+    }
+    #training-preview-dialog::backdrop { background: rgba(31, 35, 40, 0.35); }
+    .preview-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .preview-dialog-header h2 { margin: 0; font-size: 18px; }
+    #training-preview-content {
+      max-height: calc(82vh - 90px);
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #f6f8fa;
+      padding: 12px;
+      border-radius: 6px;
+    }
     .config-card {
       padding: 18px;
       border: 1px solid #d0d7de;
@@ -227,6 +308,7 @@
       .sidebar { margin: 0 6px 0 0; padding: 7px 6px 6px; }
       main { padding: 8px; gap: 8px; }
       .train-data-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .train-data-content .training-field { grid-template-columns: 90px minmax(0, 1fr); }
       .config-form { grid-template-columns: 1fr; }
       header { align-items: flex-start; flex-direction: column; }
       #status { margin-left: 0; }
@@ -304,14 +386,17 @@
       <section id="train-data-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="train-data-tab" hidden>
         <h1>Train Data</h1>
         <nav class="train-data-tabs" aria-label="Train Data sections" role="tablist">
-          <button class="train-data-tab" role="tab" aria-selected="true" aria-controls="question-import-panel" data-content="question-import-panel">Question Import</button>
+          <button class="train-data-tab" role="tab" aria-selected="true" aria-controls="knowledge-point-panel" data-content="knowledge-point-panel">Knowledge Point</button>
+          <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="question-import-panel" data-content="question-import-panel">Question Import</button>
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="dialogue-synthesis-panel" data-content="dialogue-synthesis-panel">Dialogue Synthesis</button>
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="reference-response-panel" data-content="reference-response-panel">Reference Response</button>
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="base-entry-panel" data-content="base-entry-panel">Base Entry</button>
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="lora-panel" data-content="lora-panel">LoRA</button>
           <button class="train-data-tab" role="tab" aria-selected="false" aria-controls="grpo-panel" data-content="grpo-panel">GRPO</button>
         </nav>
-        <section id="question-import-panel" class="train-data-content" role="tabpanel">
+        <section id="knowledge-point-panel" class="train-data-content" role="tabpanel">
+        </section>
+        <section id="question-import-panel" class="train-data-content" role="tabpanel" hidden>
         </section>
         <section id="dialogue-synthesis-panel" class="train-data-content" role="tabpanel" hidden>
         </section>
@@ -374,9 +459,29 @@
         </section>
       </section>
     </main>
+    <div id="global-error-notice" class="global-error" role="alert" aria-live="assertive" hidden></div>
+    <dialog id="training-preview-dialog" aria-labelledby="training-preview-title">
+      <div class="preview-dialog-header">
+        <h2 id="training-preview-title">Preview / details</h2>
+        <button type="button" data-action="close-preview">Close</button>
+      </div>
+      <pre id="training-preview-content"></pre>
+    </dialog>
   </div>
 
   <script>
+    const globalErrorNotice = document.querySelector("#global-error-notice");
+    let globalErrorTimeout;
+    window.showGlobalError = (message) => {
+      globalErrorNotice.textContent = message;
+      globalErrorNotice.hidden = false;
+      window.clearTimeout(globalErrorTimeout);
+      globalErrorTimeout = window.setTimeout(() => {
+        globalErrorNotice.hidden = true;
+        globalErrorNotice.textContent = "";
+      }, 8000);
+    };
+
     const tabButtons = document.querySelectorAll(".sidebar .tab");
     const tabPanels = document.querySelectorAll(".tab-panel");
 
@@ -498,6 +603,7 @@
       loadLLMConfigs();
     });
 
+    const configSaveButton = llmConfigForm.querySelector('button[type="submit"]');
     llmConfigForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const payload = {
@@ -506,6 +612,7 @@
         base_url: baseUrlInput.value.trim(),
         model: modelInput.value.trim() || null,
       };
+      configSaveButton.disabled = true;
       try {
         const response = await fetch(
           selectedProvider ? `/api/configs/${encodeURIComponent(selectedProvider)}` : "/api/configs",
@@ -523,6 +630,8 @@
         if (await loadLLMConfigs()) configStatus.textContent = "Configuration saved.";
       } catch (error) {
         configStatus.textContent = error.message;
+      } finally {
+        configSaveButton.disabled = false;
       }
     });
 

@@ -149,6 +149,72 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
 
+    def test_knowledge_mark_and_column_order(self):
+        response = self.client.post(
+            "/api/training/knowledge",
+            json={
+                "type": "strategy",
+                "category": "Grammar",
+                "name": "check tense",
+                "description": "Review verb tense before answering.",
+                "mark": "review",
+                "difficulty": 3,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["category"], "Grammar")
+        self.assertEqual(response.json()["description"], "Review verb tense before answering.")
+        self.assertEqual(response.json()["mark"], "review")
+        self.assertEqual(response.json()["difficulty"], 3)
+
+        with training_db.connect() as connection:
+            columns = [row["name"] for row in connection.execute(
+                "PRAGMA user_agent.table_info(knowledge_item)"
+            )]
+        self.assertEqual(
+            columns, ["id", "type", "category", "name", "description", "mark", "difficulty"]
+        )
+
+    def test_knowledge_schema_migration_preserves_existing_rows(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge",
+            json={"type": "knowledge", "name": "past tense"},
+        ).json()
+        self.create_question()
+        with training_db.connect() as connection:
+            connection.executescript("""
+                PRAGMA user_agent.foreign_keys = OFF;
+                CREATE TABLE user_agent.knowledge_item_legacy (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    type TEXT NOT NULL CHECK(type IN ('knowledge', 'strategy')),
+                    description TEXT
+                );
+                INSERT INTO user_agent.knowledge_item_legacy (id, name, type, description)
+                    SELECT id, name, type, description FROM user_agent.knowledge_item;
+                DROP TABLE user_agent.knowledge_item;
+                ALTER TABLE user_agent.knowledge_item_legacy RENAME TO knowledge_item;
+                PRAGMA user_agent.foreign_keys = ON;
+            """)
+
+        training_db.initialize()
+        with training_db.connect() as connection:
+            columns = [row["name"] for row in connection.execute(
+                "PRAGMA user_agent.table_info(knowledge_item)"
+            )]
+            row = connection.execute(
+                """SELECT type, category, name, mark, difficulty
+                   FROM user_agent.knowledge_item WHERE id = ?""",
+                (knowledge["id"],),
+            ).fetchone()
+        self.assertEqual(
+            columns, ["id", "type", "category", "name", "description", "mark", "difficulty"]
+        )
+        self.assertEqual(dict(row), {
+            "type": "knowledge", "category": None, "name": "past tense", "mark": None,
+            "difficulty": None,
+        })
+
     @staticmethod
     def fake_provider(connection, provider, model, messages, json_output=False):
         if not json_output:

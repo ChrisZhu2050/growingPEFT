@@ -1,5 +1,6 @@
 (() => {
   const panels = {
+    knowledgeItems: document.getElementById("knowledge-point-panel"),
     questions: document.getElementById("question-import-panel"),
     dialogues: document.getElementById("dialogue-synthesis-panel"),
     references: document.getElementById("reference-response-panel"),
@@ -13,9 +14,19 @@
   const area = (name, extra = "") => `<textarea name="${name}" ${extra}></textarea>`;
   const select = (name, options, extra = "") =>
     `<select name="${name}" ${extra}>${options.map(x => `<option value="${x}">${x}</option>`).join("")}</select>`;
-  const block = (title, body) => `<section class="training-block"><h2>${title}</h2>${body}</section>`;
+  const block = (title, body, className = "") =>
+    `<section class="training-block${className ? ` ${className}` : ""}"><h2>${title}</h2>${body}</section>`;
   const listBlock = block("Saved records", '<div class="training-list saved-records"></div>');
-  const outputBlock = block("Preview / result", '<div class="training-message" role="status"></div><pre class="training-output"></pre>');
+
+  panels.knowledgeItems.innerHTML = block("Add knowledge point", `<form class="knowledge-form"><div class="training-grid">
+    ${field("Type", select("knowledge_type", ["knowledge", "strategy"]))}
+    ${field("Category", input("category", 'required placeholder="Grammar, Vocabulary, Reading detail, etc."'))}
+    ${field("Name", input("knowledge_name", "required"))}
+    ${field("Description", area("description", 'rows="4"'), true)}
+    ${field("Mark", area("mark", 'rows="4"'), true)}
+    ${field("Difficulty", input("difficulty", 'type="number" step="1"'))}
+    </div><div class="training-actions"><button class="primary" type="submit">Save knowledge point</button></div></form>`, "form-block") +
+    block("Saved knowledge points", '<div class="training-list saved-records"></div>');
 
   panels.questions.innerHTML = block("Local OCR", `
     <div class="training-grid">
@@ -24,10 +35,6 @@
       ${field("Recognized text — review and copy into the fields below", area("ocr_text"), true)}
     </div><div class="training-actions"><button type="button" data-action="ocr">Recognize locally</button>
       <span class="ocr-status" role="status" aria-live="polite"></span></div>`) +
-    block("Knowledge point", `<div class="training-grid">
-      ${field("Name", input("knowledge_name"))}
-      ${field("Type", select("knowledge_type", ["knowledge", "strategy"]))}
-    </div><div class="training-actions"><button type="button" data-action="knowledge">Add knowledge point</button></div>`) +
     block("Review and save question", `<form class="question-form"><div class="training-grid">
       ${field("Section", select("section", ["Listening", "Language Form and Meaning", "Reading"]))}
       ${field("Question type", input("question_type", "required"))}
@@ -38,11 +45,11 @@
       ${field("Primary knowledge point", '<select name="knowledge_point_id" required></select>')}
       ${field("Additional knowledge points", '<select name="additional_knowledge_ids" multiple></select>')}
       ${field("Explanation", area("explanation", "required"), true)}
-      <label class="training-field full"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and explanation.</span></label>
+      <label class="training-field full check-field"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and explanation.</span></label>
     </div><div class="training-actions"><button class="primary" type="submit">Save question</button>
-      <button type="button" data-action="reset-question">New question</button></div></form>`) +
+      <button type="button" data-action="reset-question">New question</button></div></form>`, "form-block") +
       block("Find question by ID", `<div class="training-grid">${field("Question ID", input("lookup_id", 'type="number" min="1"'))}</div>
-        <div class="training-actions"><button type="button" data-action="lookup">Find question</button></div>`) + listBlock + outputBlock;
+        <div class="training-actions"><button type="button" data-action="lookup">Find question</button></div>`) + listBlock;
 
   panels.dialogues.innerHTML = block("Generate dialogue segments", `<form class="dialogue-form"><div class="training-grid">
     ${field("Filter section", select("filter_section", ["All", "Listening", "Language Form and Meaning", "Reading"]))}
@@ -57,7 +64,7 @@
     ${field("Mastery change after a correct completed item", input("mastery_change_on_correct", 'type="number" min="-1" max="1" step="0.01" value="0.1" required'))}
     ${field("Learner errors for selected exam point — one per line", area("learner_errors"), true)}
     ${field("Complete mastery roster as JSON: component names mapped to 0", area("mastery", 'required placeholder=\'{"component": 0}\' '), true)}
-    <label class="training-field full"><span><input name="roster_confirmed" type="checkbox" required> I confirmed whether the roster contains 42 components or 42 components plus three question types.</span></label>
+    <label class="training-field full check-field"><span><input name="roster_confirmed" type="checkbox" required> I confirmed whether the roster contains 42 components or 42 components plus three question types.</span></label>
     ${field("Segment weights (JSON)", area("segment_weights"), true)}
     ${field("Reason weights (JSON)", area("reason_weights"), true)}
     ${field("Affective weights (JSON)", area("affect_weights"), true)}
@@ -66,14 +73,14 @@
     <p class="full">The first segment is opening. Answer requirement, warm-up and history constraints are derived.</p>
     </div><div class="training-actions"><button type="button" data-action="question">View selected question</button>
     <button type="button" data-action="roster">Use knowledge list as zeroed roster</button>
-    <button class="primary" type="submit">Generate</button></div></form>`) + listBlock + outputBlock;
+    <button class="primary" type="submit">Generate</button></div></form>`, "form-block") + listBlock;
 
   panels.references.innerHTML = block("Generate reference responses", `<form class="reference-form"><div class="training-grid">
     ${field("GLM provider", input("provider", 'value="GLM" required'))}
     ${field("Model (optional override)", input("model"))}
     </div><p>Select dialogue records below. Existing responses are replaced only after a successful call.</p>
-    <div class="training-actions"><button class="primary" type="submit">Generate selected</button></div></form>`) +
-    block("Available dialogues", '<div class="dialogue-source training-list"></div>') + listBlock + outputBlock;
+    <div class="training-actions"><button class="primary" type="submit">Generate selected</button></div></form>`, "form-block") +
+    block("Available dialogues", '<div class="dialogue-source training-list"></div>') + listBlock;
 
   panels.base.innerHTML = block("Create base entry", `<form class="base-form"><div class="training-grid">
     ${field("Reference response", '<select name="reference_response_id" required></select>', true)}
@@ -91,14 +98,14 @@
     ${field("Context tag", select("context_tag", ["n/a", "Listening", "Language Form and Meaning", "Reading"]))}
     ${field("Teacher taxonomy labels (JSON array)", area("teacher_taxonomy_labels", 'placeholder=\'["Hint"]\' required'), true)}
     </div><div class="training-actions"><button type="button" data-action="preview-base">Preview</button>
-    <button class="primary" type="submit">Save base entry</button></div></form>`) + listBlock + outputBlock;
+    <button class="primary" type="submit">Save base entry</button></div></form>`, "form-block") + listBlock;
 
   for (const kind of ["lora", "grpo"]) {
     panels[kind].innerHTML = block(`Create ${kind.toUpperCase()} records`, `
       <p>Select one or more base entries. Preview requires exactly one selection.</p>
       <div class="training-actions"><button type="button" data-action="preview">Preview selected</button>
-      <button class="primary" type="button" data-action="generate">Generate selected</button></div>`) +
-      block("Available base entries", '<div class="base-source training-list"></div>') + listBlock + outputBlock;
+      <button class="primary" type="button" data-action="generate">Generate selected</button></div>`, "form-block") +
+      block("Available base entries", '<div class="base-source training-list"></div>') + listBlock;
   }
 
   const dialogueForm = panels.dialogues.querySelector("form");
@@ -123,16 +130,31 @@
   const jsonOptions = (method, body) => ({
     method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
   });
-  const show = (panel, data, message = "") => {
-    panel.querySelector(".training-message").textContent = message;
-    panel.querySelector(".training-output").textContent = data == null ? "" : JSON.stringify(data, null, 2);
-  };
+  const previewDialog = document.getElementById("training-preview-dialog");
+  const previewContent = document.getElementById("training-preview-content");
+  previewDialog.querySelector('[data-action="close-preview"]').addEventListener("click", () => previewDialog.close());
+  function showPreview(data, title = "Preview / details") {
+    document.getElementById("training-preview-title").textContent = title;
+    previewContent.textContent = JSON.stringify(data, null, 2);
+    if (!previewDialog.open) previewDialog.showModal();
+  }
   async function run(panel, action) {
+    if (panel.dataset.busy === "true") return;
+    panel.dataset.busy = "true";
+    panel.setAttribute("aria-busy", "true");
+    const buttons = [...panel.querySelectorAll("button")];
+    const disabledStates = new Map(buttons.map(button => [button, button.disabled]));
+    buttons.forEach(button => { button.disabled = true; });
     try {
-      panel.querySelector(".training-message").textContent = "Working…";
       await action();
     } catch (error) {
-      show(panel, null, `Error: ${error.message}`);
+      window.showGlobalError(error.message);
+    } finally {
+      panel.dataset.busy = "false";
+      panel.removeAttribute("aria-busy");
+      panel.querySelectorAll("button").forEach(button => {
+        button.disabled = disabledStates.get(button) ?? false;
+      });
     }
   }
   const parse = (form, name) => {
@@ -150,12 +172,71 @@
     }
     if ([...element.options].some(option => option.value === previous)) element.value = previous;
   }
-  function makeButton(text, handler) {
+  function makeButton(text, handler, disabled = false) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = text;
+    button.disabled = disabled;
     button.addEventListener("click", handler);
     return button;
+  }
+  const KNOWLEDGE_PAGE_SIZE = 10;
+  const knowledgeColumns = ["id", "type", "category", "name", "description", "mark", "difficulty"];
+  let knowledgePage = 0;
+  function renderKnowledgeTable(container, rows) {
+    container.replaceChildren();
+    if (!rows.length) {
+      knowledgePage = 0;
+      container.textContent = "No records yet.";
+      return;
+    }
+
+    const orderedRows = [...rows].sort((left, right) => Number(left.id) - Number(right.id));
+    const pageCount = Math.ceil(orderedRows.length / KNOWLEDGE_PAGE_SIZE);
+    knowledgePage = Math.min(knowledgePage, pageCount - 1);
+    const table = document.createElement("table");
+    table.className = "knowledge-table";
+    table.setAttribute("aria-label", "Saved knowledge points");
+    const header = table.createTHead().insertRow();
+    for (const column of knowledgeColumns) {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = column;
+      header.append(cell);
+    }
+    const body = table.createTBody();
+    const start = knowledgePage * KNOWLEDGE_PAGE_SIZE;
+    for (const row of orderedRows.slice(start, start + KNOWLEDGE_PAGE_SIZE)) {
+      const tableRow = body.insertRow();
+      for (const column of knowledgeColumns) {
+        const cell = tableRow.insertCell();
+        const value = row[column];
+        cell.textContent = value == null ? "" : String(value);
+      }
+    }
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "knowledge-table-wrap";
+    tableWrap.append(table);
+    container.append(tableWrap);
+
+    if (pageCount > 1) {
+      const busy = container.closest(".train-data-content")?.dataset.busy === "true";
+      const pagination = document.createElement("div");
+      pagination.className = "knowledge-pagination";
+      pagination.append(makeButton("Previous page", () => {
+        knowledgePage -= 1;
+        renderKnowledgeTable(container, orderedRows);
+      }, busy || knowledgePage === 0));
+      const status = document.createElement("span");
+      status.className = "knowledge-page-status";
+      status.textContent = `Page ${knowledgePage + 1} of ${pageCount} · ${orderedRows.length} records`;
+      pagination.append(status);
+      pagination.append(makeButton("Next page", () => {
+        knowledgePage += 1;
+        renderKnowledgeTable(container, orderedRows);
+      }, busy || knowledgePage >= pageCount - 1));
+      container.append(pagination);
+    }
   }
   function renderRows(container, rows, describe, inspect, remove, selectable = false, extra = null) {
     container.replaceChildren();
@@ -166,6 +247,7 @@
     for (const row of rows) {
       const wrapper = document.createElement("div");
       wrapper.className = "training-row";
+      const disabled = container.closest(".train-data-content")?.dataset.busy === "true";
       if (selectable) {
         const check = document.createElement("input");
         check.type = "checkbox";
@@ -176,9 +258,10 @@
       const summary = document.createElement("span");
       summary.className = "training-summary";
       summary.textContent = describe(row);
-      wrapper.append(summary, makeButton("View", () => inspect(row)));
-      if (extra) wrapper.append(makeButton("Download JSON", () => extra(row)));
-      if (remove) wrapper.append(makeButton("Delete", () => remove(row)));
+      wrapper.append(summary);
+      if (inspect) wrapper.append(makeButton("View", () => inspect(row), disabled));
+      if (extra) wrapper.append(makeButton("Download JSON", () => extra(row), disabled));
+      if (remove) wrapper.append(makeButton("Delete", () => remove(row), disabled));
       container.append(wrapper);
     }
   }
@@ -186,9 +269,8 @@
   async function removeRecord(panel, path, refresh) {
     if (!window.confirm("Delete this record?")) return;
     await run(panel, async () => {
-      const result = await api(path, {method: "DELETE"});
+      await api(path, {method: "DELETE"});
       await refreshAll();
-      show(panel, result, "Deleted.");
     });
   }
 
@@ -207,6 +289,7 @@
     for (const name of ["knowledge_point_id", "additional_knowledge_ids"]) {
       setOptions(questionForm.elements[name], knowledge, x => x.id, x => `${x.id}: ${x.name}`);
     }
+    renderKnowledgeTable(panels.knowledgeItems.querySelector(".saved-records"), knowledge);
     const filter = dialogueForm.elements.filter_exam_point;
     setOptions(filter, [{name: ""}, ...[...new Set(questions.map(x => x.exam_point))].sort().map(name => ({name}))],
       x => x.name, x => x.name || "All");
@@ -225,31 +308,31 @@
         }
         questionForm.dataset.editId = x.id;
         questionForm.elements.verified.checked = false;
-        show(panels.questions, data, "Review changes and confirm before saving.");
+        showPreview(data, "Question details");
       }),
       x => removeRecord(panels.questions, `/questions/${x.id}`));
     renderRows(panels.dialogues.querySelector(".saved-records"), dialogues,
       x => `${x.id} · question ${x.question_id} · ${x.segment_type} · ${x.dialogue ? "dialogue available" : "no dialogue"}`,
-      x => show(panels.dialogues, x), x => removeRecord(panels.dialogues, `/dialogues/${x.id}`));
+      x => showPreview(x), x => removeRecord(panels.dialogues, `/dialogues/${x.id}`));
     renderRows(panels.references.querySelector(".dialogue-source"), dialogues,
       x => `${x.id} · question ${x.question_id} · ${x.segment_type} · ${x.reference_id ? "reference exists" : "no reference"}`,
-      x => show(panels.references, x), null, true);
+      x => showPreview(x), null, true);
     renderRows(panels.references.querySelector(".saved-records"), references,
       x => `${x.id} · dialogue ${x.synthesis_prompt_id} · ${x.model}`,
-      x => show(panels.references, x), x => removeRecord(panels.references, `/references/${x.id}`));
+      x => showPreview(x), x => removeRecord(panels.references, `/references/${x.id}`));
     renderRows(panels.base.querySelector(".saved-records"), bases,
       x => `${x.sample_id} · ${x.split} · reference ${x.reference_response_id}`,
-      x => show(panels.base, x), x => removeRecord(panels.base, `/base-entries/${encodeURIComponent(x.sample_id)}`));
+      x => showPreview(x), x => removeRecord(panels.base, `/base-entries/${encodeURIComponent(x.sample_id)}`));
     for (const kind of ["lora", "grpo"]) {
       const panel = panels[kind];
       renderRows(panel.querySelector(".base-source"), bases, x => `${x.sample_id} · ${x.split}`,
-        x => show(panel, x), null, true);
+        x => showPreview(x), null, true);
       const records = await api(`/${kind}/records`);
       renderRows(panel.querySelector(".saved-records"), records,
         x => `${x.id} · ${x.sample_id} · ${x.split}`, x => {
           const payload = kind === "lora" ? {messages: JSON.parse(x.messages)} :
             {prompt: JSON.parse(x.prompt), hidden: JSON.parse(x.hidden)};
-          show(panel, payload);
+          showPreview(payload);
         }, x => removeRecord(panel, `/${kind}/records/${x.id}`), false, x => {
           const payload = kind === "lora" ? {messages: JSON.parse(x.messages)} :
             {prompt: JSON.parse(x.prompt), hidden: JSON.parse(x.hidden)};
@@ -292,10 +375,9 @@
         : result.text
         ? "Recognition complete. Review the text and answer manually."
         : "No text was recognized. Try a clearer image.";
-      show(panels.questions, result, ocrStatus.textContent);
     } catch (error) {
-      ocrStatus.textContent = `OCR failed: ${error.message}`;
-      show(panels.questions, null, ocrStatus.textContent);
+      ocrStatus.textContent = "";
+      window.showGlobalError(error.message);
     } finally {
       window.clearInterval(timer);
       ocrButton.disabled = false;
@@ -319,16 +401,20 @@
   panels.questions.querySelector('[data-action="lookup"]').addEventListener("click", () => run(panels.questions, async () => {
     const id = panels.questions.querySelector('[name="lookup_id"]').value;
     if (!/^[1-9]\d*$/.test(id)) throw new Error("Enter a valid question ID.");
-    show(panels.questions, await api(`/questions/${id}`));
+    showPreview(await api(`/questions/${id}`), "Question details");
   }));
-  panels.questions.querySelector('[data-action="knowledge"]').addEventListener("click", () => run(panels.questions, async () => {
-    const panel = panels.questions;
-    const name = panel.querySelector('[name="knowledge_name"]').value;
-    const type = panel.querySelector('[name="knowledge_type"]').value;
-    const result = await api("/knowledge", jsonOptions("POST", {name, type}));
-    await refreshAll();
-    show(panel, result, "Knowledge point saved.");
-  }));
+  const knowledgeForm = panels.knowledgeItems.querySelector("form");
+  knowledgeForm.addEventListener("submit", event => {
+    event.preventDefault();
+    run(panels.knowledgeItems, async () => {
+      const data = Object.fromEntries(new FormData(knowledgeForm));
+      data.mark = data.mark || null;
+      data.difficulty = data.difficulty === "" ? null : Number(data.difficulty);
+      await api("/knowledge", jsonOptions("POST", data));
+      knowledgeForm.reset();
+      await refreshAll();
+    });
+  });
   panels.questions.querySelector('[data-action="reset-question"]').addEventListener("click", () => {
     const form = panels.questions.querySelector("form");
     form.reset();
@@ -343,18 +429,16 @@
       data.additional_knowledge_ids = [...form.elements.additional_knowledge_ids.selectedOptions].map(x => Number(x.value));
       data.verified = form.elements.verified.checked;
       const editId = form.dataset.editId;
-      const result = await api(editId ? `/questions/${editId}` : "/questions", jsonOptions(editId ? "PUT" : "POST", data));
+      await api(editId ? `/questions/${editId}` : "/questions", jsonOptions(editId ? "PUT" : "POST", data));
       form.reset();
       delete form.dataset.editId;
       await refreshAll();
-      show(panels.questions, result, "Question saved.");
     });
   });
   panels.dialogues.querySelector('[data-action="roster"]').addEventListener("click", () => run(panels.dialogues, async () => {
     const names = knowledge.map(x => x.name);
     if (new Set(names).size !== names.length) throw new Error("Knowledge names must be unique for a mastery roster.");
     dialogueForm.elements.mastery.value = JSON.stringify(Object.fromEntries(names.map(name => [name, 0])), null, 2);
-    show(panels.dialogues, null, `Loaded ${names.length} components. Confirm the full roster before generating.`);
   }));
   for (const name of ["filter_section", "filter_exam_point"]) {
     dialogueForm.elements[name].addEventListener("change", filterQuestions);
@@ -362,7 +446,7 @@
   panels.dialogues.querySelector('[data-action="question"]').addEventListener("click", () => run(panels.dialogues, async () => {
     const id = dialogueForm.elements.question_id.value;
     if (!id) throw new Error("Select a question first.");
-    show(panels.dialogues, await api(`/questions/${id}`));
+    showPreview(await api(`/questions/${id}`), "Question details");
   }));
   dialogueForm.addEventListener("submit", event => {
     event.preventDefault();
@@ -378,7 +462,7 @@
       for (const key of ["mastery", ...Object.keys(defaults)]) data[key] = parse(dialogueForm, key);
       const result = await api("/dialogues/generate", jsonOptions("POST", data));
       await refreshAll();
-      show(panels.dialogues, result, result.complete ? "Generation complete." : "Generation incomplete; review errors.");
+      showPreview(result, "Dialogue generation result");
     });
   });
   panels.references.querySelector("form").addEventListener("submit", event => {
@@ -389,7 +473,7 @@
       if (!data.dialogue_ids.length) throw new Error("Select at least one dialogue.");
       const result = await api("/references/generate", jsonOptions("POST", data));
       await refreshAll();
-      show(panels.references, result, result.complete ? "Generation complete." : "Some references failed.");
+      showPreview(result, "Reference generation result");
     });
   });
   function baseData(form) {
@@ -407,14 +491,13 @@
   const baseForm = panels.base.querySelector("form");
   panels.base.querySelector('[data-action="preview-base"]').addEventListener("click", () => run(panels.base, async () => {
     if (!baseForm.reportValidity()) return;
-    show(panels.base, await api("/base-entries/preview", jsonOptions("POST", baseData(baseForm))));
+    showPreview(await api("/base-entries/preview", jsonOptions("POST", baseData(baseForm))), "Base entry preview");
   }));
   baseForm.addEventListener("submit", event => {
     event.preventDefault();
     run(panels.base, async () => {
-      const result = await api("/base-entries", jsonOptions("POST", baseData(baseForm)));
+      await api("/base-entries", jsonOptions("POST", baseData(baseForm)));
       await refreshAll();
-      show(panels.base, result, "Base entry saved.");
     });
   });
   for (const kind of ["lora", "grpo"]) {
@@ -422,20 +505,19 @@
     panel.querySelector('[data-action="preview"]').addEventListener("click", () => run(panel, async () => {
       const ids = selected(panel.querySelector(".base-source"));
       if (ids.length !== 1) throw new Error("Select exactly one base entry to preview.");
-      show(panel, await api(`/${kind}/preview/${encodeURIComponent(ids[0])}`));
+      showPreview(await api(`/${kind}/preview/${encodeURIComponent(ids[0])}`), `${kind.toUpperCase()} preview`);
     }));
     panel.querySelector('[data-action="generate"]').addEventListener("click", () => run(panel, async () => {
       const sample_ids = selected(panel.querySelector(".base-source"));
       if (!sample_ids.length) throw new Error("Select at least one base entry.");
       const result = await api(`/${kind}/generate`, jsonOptions("POST", {sample_ids}));
       await refreshAll();
-      show(panel, result, result.complete ? "Generation complete." : "Some records failed.");
+      showPreview(result, `${kind.toUpperCase()} generation result`);
     }));
   }
   document.querySelectorAll(".train-data-tab, #train-data-tab").forEach(button => {
     button.addEventListener("click", () => run(panels.questions, async () => {
       await refreshAll();
-      panels.questions.querySelector(".training-message").textContent = "";
     }));
   });
 })();

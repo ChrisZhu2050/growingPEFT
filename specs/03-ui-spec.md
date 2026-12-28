@@ -44,6 +44,10 @@ Their dependency chain is **Question Import → Dialogue Synthesis → Reference
 - Report OCR, validation, and import errors without discarding the review data. Only save a complete, verified record; show its assigned question ID after success.
 - Provide lookup by question ID, showing the saved question, options, correct answer, explanation, and knowledge points. Report an ID that does not exist.
 
+#### Knowledge Point
+
+- Add knowledge points and display saved records in a table with the `knowledge_item` column names as headers, ordered by ascending ID. Show at most 10 records per page, with previous/next controls when more records are available.
+
 **Local OCR:** Qwen3-VL-4B shares the loaded local chat model to transcribe question photographs. Initial model acquisition requires network access, but question images remain local. The model can misread, omit, or invent text and cannot reliably distinguish all annotations; review the photograph and verify answers and explanations manually. See the [README](../README.md#train-data) for setup.
 
 For comparison, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) is an Apache-2.0 local OCR engine with Windows installers and English language data; its documentation notes that [image quality and skew affect recognition](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html). A comparison against Qwen3-VL on actual photographed questions remains outstanding.

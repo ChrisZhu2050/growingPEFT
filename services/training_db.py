@@ -20,9 +20,12 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE TABLE IF NOT EXISTS knowledge_item (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
     type TEXT NOT NULL CHECK(type IN ('knowledge', 'strategy')),
-    description TEXT
+    category TEXT,
+    name TEXT NOT NULL,
+    description TEXT,
+    mark TEXT,
+    difficulty INTEGER
 );
 CREATE TABLE IF NOT EXISTS user_knowledge_mastery (
     user_id TEXT NOT NULL REFERENCES users(id),
@@ -151,6 +154,44 @@ def initialize():
                     raise RuntimeError("Existing plaintext database requires migration; see the database setup instructions.")
         with closing(Connection(path, password)) as connection, connection:
             connection.executescript(schema)
+            if path == USER_DB:
+                migrate_knowledge_item(connection)
+
+
+def migrate_knowledge_item(connection):
+    columns = [row["name"] for row in connection.execute("PRAGMA table_info(knowledge_item)")]
+    expected = ["id", "type", "category", "name", "description", "mark", "difficulty"]
+    if columns == expected:
+        return
+
+    category_expression = "category" if "category" in columns else "NULL"
+    description_expression = "description" if "description" in columns else "NULL"
+    mark_expression = "mark" if "mark" in columns else "NULL"
+    difficulty_expression = "difficulty" if "difficulty" in columns else "NULL"
+    connection.executescript(f"""
+        PRAGMA foreign_keys = OFF;
+        BEGIN IMMEDIATE;
+        CREATE TABLE knowledge_item_migrating (
+            id INTEGER PRIMARY KEY,
+            type TEXT NOT NULL CHECK(type IN ('knowledge', 'strategy')),
+            category TEXT,
+            name TEXT NOT NULL,
+            description TEXT,
+            mark TEXT,
+            difficulty INTEGER
+        );
+        INSERT INTO knowledge_item_migrating
+            (id, type, category, name, description, mark, difficulty)
+        SELECT id, type, {category_expression}, name, {description_expression},
+               {mark_expression}, {difficulty_expression}
+        FROM knowledge_item;
+        DROP TABLE knowledge_item;
+        ALTER TABLE knowledge_item_migrating RENAME TO knowledge_item;
+        COMMIT;
+        PRAGMA foreign_keys = ON;
+    """)
+    if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise RuntimeError("Knowledge-item migration left invalid foreign-key references.")
 
 
 @contextmanager

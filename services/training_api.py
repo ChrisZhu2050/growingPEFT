@@ -17,9 +17,12 @@ OCR_LOCK = Lock()
 
 class KnowledgeInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
-    name: str = Field(min_length=1)
     type: Literal["knowledge", "strategy"]
+    category: str | None = None
+    name: str = Field(min_length=1)
     description: str | None = None
+    mark: str | None = None
+    difficulty: int | None = None
 
 
 class QuestionInput(BaseModel):
@@ -85,8 +88,13 @@ def list_knowledge():
 def create_knowledge(request: KnowledgeInput):
     with training_db.connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO user_agent.knowledge_item (name, type, description) VALUES (?, ?, ?)",
-            (request.name, request.type, request.description),
+            """INSERT INTO user_agent.knowledge_item
+               (type, category, name, description, mark, difficulty)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                request.type, request.category, request.name, request.description,
+                request.mark, request.difficulty,
+            ),
         )
         return {"id": cursor.lastrowid, **request.model_dump()}
 

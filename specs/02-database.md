@@ -20,9 +20,12 @@ Knowledge points and problem-solving strategies are maintained in one table.
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | INTEGER | Primary key | Learning point ID. |
-| `name` | TEXT | NOT NULL | Knowledge point or strategy name. |
 | `type` | TEXT | NOT NULL; `knowledge` or `strategy` | Kind of learning point. |
+| `category` | TEXT | Optional | Learning point category, such as grammar, vocabulary, or reading detail. |
+| `name` | TEXT | NOT NULL | Knowledge point or strategy name. |
 | `description` | TEXT | Optional | Explanation of the point or strategy. |
+| `mark` | TEXT | Optional | Mark or label associated with the knowledge point or strategy. |
+| `difficulty` | INTEGER | Optional | Difficulty rating for the knowledge point or strategy. |
 
 ## 3. `user_knowledge_mastery`
 
