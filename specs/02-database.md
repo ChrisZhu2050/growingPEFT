@@ -2,6 +2,8 @@
 
 Both local databases use SQLCipher. The password unlocks the files, not a SQLite administrator account; Windows DPAPI protects the locally stored key. Migration retains plaintext backups, which require separate protection or manual removal after verification. See the [database setup instructions](../README.md#database-protection).
 
+Text fields and JSON content support Chinese and other Unicode characters.
+
 ### Database: `User_Agent`
 
 ## 1. `users`

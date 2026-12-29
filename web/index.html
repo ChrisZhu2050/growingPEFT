@@ -121,6 +121,7 @@
     .training-field textarea { width: 100%; }
     .training-field input[type="checkbox"] { width: auto; }
     .training-field textarea { min-height: 65px; resize: vertical; }
+    #local-ocr-panel textarea[name="ocr_text"] { min-height: 300px; max-height: none; }
     .knowledge-form textarea { height: 120px; min-height: 120px; }
     .train-data-content .training-grid { grid-template-columns: minmax(0, 1fr); }
     .train-data-content .training-field {
@@ -338,6 +339,12 @@
           </svg>
           <span>Train Data</span>
         </button>
+        <button id="tool-tab" class="tab" role="tab" aria-selected="false" aria-controls="tool-panel" data-tab="tool-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M14.7 6.3a5 5 0 0 0-6.4 6.4l-5.6 5.6a2 2 0 0 0 2.8 2.8l5.6-5.6a5 5 0 0 0 6.4-6.4l-3.1 3.1-2.8-2.8z"></path>
+          </svg>
+          <span>Tool</span>
+        </button>
         <button id="configure-tab" class="tab" role="tab" aria-selected="false" aria-controls="configure-panel" data-tab="configure-panel">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="3"></circle>
@@ -408,6 +415,11 @@
         </section>
         <section id="grpo-panel" class="train-data-content" role="tabpanel" hidden>
         </section>
+      </section>
+
+      <section id="tool-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="tool-tab" hidden>
+        <h1>Tool</h1>
+        <section id="local-ocr-panel" class="train-data-content"></section>
       </section>
 
       <section id="configure-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="configure-tab" hidden>
@@ -510,7 +522,7 @@
       }
     }
 
-    setupSectionTabs(document.querySelectorAll(".train-data-tab"), document.querySelectorAll(".train-data-content"));
+    setupSectionTabs(document.querySelectorAll(".train-data-tab"), document.querySelectorAll("#train-data-panel .train-data-content"));
     setupSectionTabs(document.querySelectorAll(".configure-section-tab"), document.querySelectorAll(".configure-content"));
 
     const llmConfigForm = document.querySelector("#llm-config-form");

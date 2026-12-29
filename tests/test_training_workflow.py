@@ -175,6 +175,31 @@ class TrainingWorkflowTest(unittest.TestCase):
             columns, ["id", "type", "category", "name", "description", "mark", "difficulty"]
         )
 
+    def test_chinese_knowledge_and_question_round_trip(self):
+        knowledge = {
+            "type": "knowledge", "category": "语法", "name": "時態",
+            "description": "识别时间线索。\n例如：昨天", "mark": "重点",
+        }
+        response = self.client.post("/api/training/knowledge", json=knowledge)
+        self.assertEqual(response.status_code, 201, response.text)
+        knowledge_id = response.json()["id"]
+        listed = self.client.get("/api/training/knowledge").json()
+        self.assertEqual({key: listed[0][key] for key in knowledge}, knowledge)
+
+        question = {
+            "section": "Reading", "question_type": "阅读理解",
+            "passage": "小明说：“你好！”\n第二行", "question": "故事发生在哪里？",
+            "option_a": "学校", "option_b": "公园", "option_c": "圖書館", "option_d": "家里",
+            "correct_answer": "B", "knowledge_point_id": knowledge_id,
+            "explanation": "根据文章，答案是公园。", "verified": True,
+        }
+        response = self.client.post("/api/training/questions", json=question)
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = self.client.get(f"/api/training/questions/{response.json()['id']}").json()
+        self.assertEqual({key: saved[key] for key in question if key != "verified"},
+                         {key: value for key, value in question.items() if key != "verified"})
+        self.assertEqual(saved["exam_point"], knowledge["name"])
+
     def test_knowledge_schema_migration_preserves_existing_rows(self):
         knowledge = self.client.post(
             "/api/training/knowledge",
@@ -289,7 +314,11 @@ class TrainingWorkflowTest(unittest.TestCase):
         for kind in ("lora", "grpo"):
             result = self.client.post(f"/api/training/{kind}/generate", json={"sample_ids": ["LF013_S01"]})
             self.assertTrue(result.json()["complete"], result.text)
-            self.assertEqual(len(self.client.get(f"/api/training/{kind}/records").json()), 1)
+            records = self.client.get(f"/api/training/{kind}/records").json()
+            self.assertEqual(len(records), 1)
+            if kind == "lora":
+                self.assertEqual(json.loads(records[0]["messages"])[2]["content"],
+                                 "答案是 B，went。昨天表示过去。😄")
         self.assertEqual(self.client.delete("/api/training/base-entries/LF013_S01").status_code, 409)
 
     def test_invalid_inputs_are_not_saved(self):

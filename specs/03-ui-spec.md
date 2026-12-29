@@ -3,6 +3,7 @@
 
 - **Main:** Existing chat, model, voice, and status controls.
 - **Train Data:** Question import, dialogue synthesis, reference response, base entry, LoRA, and GRPO training data tools.
+- **Tool:** Local OCR for recognizing question photographs.
 - **Configure:** Contains **LLM License** and **Others** tabs. LLM License opens a list of configurations; select a record to open its form, or add a new record. The form supports editing, deletion, and returning to the list. Existing keys are not displayed and remain unchanged when the key field is left blank. Others is a placeholder.
 
 #### Main  
@@ -17,7 +18,7 @@
 | Conversation | Displays user and assistant messages with audio playback controls. |
 | Text input | Sends text with Enter; Shift+Enter adds a new line. |
 | Voice input | Holds **Hold to Speak** to record, then transcribes and sends automatically. |
-| Left navigation | Rounded sidebar with icon + text tabs for **Main** and **Train Data**; **Configure** is pinned to the bottom. |
+| Left navigation | Rounded sidebar with icon + text tabs for **Main**, **Train Data**, and **Tool**; **Configure** is pinned to the bottom. |
 | Train Data tabs | Top-level tabs for **Question Import**, **Dialogue Synthesis**, **Reference Response**, **Base Entry**, **LoRA**, and **GRPO**. |
 
 The interface uses a GitHub-style two-column layout: a full-height 220px navigation aligned to the left edge and a centered main workspace, with 6px corner radii.  
@@ -39,7 +40,7 @@ Their dependency chain is **Question Import → Dialogue Synthesis → Reference
 
 #### Question Import
 
-- Upload a photograph of a question for OCR. Display the source image and recognized fields for review and correction before import.
+- Copy reviewed OCR text from **Tool → Local OCR** into the question fields.
 - Capture the section, question type, optional passage, question text, four options, correct answer, primary knowledge point, and explanation required by `User_Agent.questions`. Additional knowledge points can also be associated. OCR output is not assumed to be correct: the user must confirm the answer and explanation against a trusted source; do not generate or silently guess missing fields.
 - Report OCR, validation, and import errors without discarding the review data. Only save a complete, verified record; show its assigned question ID after success.
 - Provide lookup by question ID, showing the saved question, options, correct answer, explanation, and knowledge points. Report an ID that does not exist.
@@ -48,7 +49,7 @@ Their dependency chain is **Question Import → Dialogue Synthesis → Reference
 
 - Add knowledge points and display saved records in a table with the `knowledge_item` column names as headers, ordered by ascending ID. Show at most 10 records per page, with previous/next controls when more records are available.
 
-**Local OCR:** Qwen3-VL-4B shares the loaded local chat model to transcribe question photographs. Initial model acquisition requires network access, but question images remain local. The model can misread, omit, or invent text and cannot reliably distinguish all annotations; review the photograph and verify answers and explanations manually. See the [README](../README.md#train-data) for setup.
+**Tool → Local OCR:** Upload a question photograph and review the displayed source image and recognized text before copying it into Question Import. Qwen3-VL-4B shares the loaded local chat model to transcribe photographs. Initial model acquisition requires network access, but question images remain local. The model can misread, omit, or invent text and cannot reliably distinguish all annotations; review the photograph and verify answers and explanations manually. See the [README](../README.md#train-data) for setup.
 
 For comparison, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) is an Apache-2.0 local OCR engine with Windows installers and English language data; its documentation notes that [image quality and skew affect recognition](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html). A comparison against Qwen3-VL on actual photographed questions remains outstanding.
 

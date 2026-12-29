@@ -1,6 +1,7 @@
 (() => {
   const panels = {
     knowledgeItems: document.getElementById("knowledge-point-panel"),
+    ocr: document.getElementById("local-ocr-panel"),
     questions: document.getElementById("question-import-panel"),
     dialogues: document.getElementById("dialogue-synthesis-panel"),
     references: document.getElementById("reference-response-panel"),
@@ -28,14 +29,14 @@
     </div><div class="training-actions"><button class="primary" type="submit">Save knowledge point</button></div></form>`, "form-block") +
     block("Saved knowledge points", '<div class="training-list saved-records"></div>');
 
-  panels.questions.innerHTML = block("Local OCR", `
+  panels.ocr.innerHTML = block("Local OCR", `
     <div class="training-grid">
       ${field("Photograph", input("image", 'type="file" accept="image/png,image/jpeg,image/webp,image/bmp"'))}
       <img class="training-image" alt="Selected question photograph" hidden style="max-width:100%;max-height:300px">
-      ${field("Recognized text — review and copy into the fields below", area("ocr_text"), true)}
+      ${field("Recognized text", area("ocr_text"), true)}
     </div><div class="training-actions"><button type="button" data-action="ocr">Recognize locally</button>
-      <span class="ocr-status" role="status" aria-live="polite"></span></div>`) +
-    block("Review and save question", `<form class="question-form"><div class="training-grid">
+      <span class="ocr-status" role="status" aria-live="polite"></span></div>`);
+  panels.questions.innerHTML = block("Review and save question", `<form class="question-form"><div class="training-grid">
       ${field("Section", select("section", ["Listening", "Language Form and Meaning", "Reading"]))}
       ${field("Question type", input("question_type", "required"))}
       ${field("Passage", area("passage"), true)}
@@ -346,10 +347,10 @@
     }
   }
 
-  const ocrButton = panels.questions.querySelector('[data-action="ocr"]');
-  const ocrStatus = panels.questions.querySelector(".ocr-status");
+  const ocrButton = panels.ocr.querySelector('[data-action="ocr"]');
+  const ocrStatus = panels.ocr.querySelector(".ocr-status");
   ocrButton.addEventListener("click", async () => {
-    const imageInput = panels.questions.querySelector('[name="image"]');
+    const imageInput = panels.ocr.querySelector('[name="image"]');
     const file = imageInput.files[0];
     if (!file) {
       ocrStatus.textContent = "Choose a photograph first.";
@@ -369,7 +370,7 @@
       const data = new FormData();
       data.append("image", file);
       const result = await api("/ocr", {method: "POST", body: data});
-      panels.questions.querySelector('[name="ocr_text"]').value = result.text;
+      panels.ocr.querySelector('[name="ocr_text"]').value = result.text;
       ocrStatus.textContent = result.truncated
         ? "Recognition reached its output limit. Some text may be missing; review the photograph."
         : result.text
@@ -386,9 +387,9 @@
     }
   });
   let photographUrl = null;
-  panels.questions.querySelector('[name="image"]').addEventListener("change", event => {
+  panels.ocr.querySelector('[name="image"]').addEventListener("change", event => {
     if (photographUrl) URL.revokeObjectURL(photographUrl);
-    const image = panels.questions.querySelector(".training-image");
+    const image = panels.ocr.querySelector(".training-image");
     const file = event.target.files[0];
     photographUrl = file ? URL.createObjectURL(file) : null;
     image.hidden = !photographUrl;
