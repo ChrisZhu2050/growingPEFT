@@ -1,5 +1,6 @@
 """Expose the subset of DB-API used by the app via a private SQLCipher worker."""
 
+import base64
 import json
 import sqlite3
 import subprocess
@@ -9,6 +10,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DB_PYTHON = ROOT / ".venv-db" / "Scripts" / "python.exe"
 DB_WORKER = ROOT / "services" / "sqlcipher_worker.py"
+
+
+def encode_parameters(value):
+    if isinstance(value, bytes):
+        return {"__sqlcipher_blob__": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, (tuple, list)):
+        return [encode_parameters(item) for item in value]
+    return value
+
+
+def decode_blob(value):
+    if isinstance(value, dict) and set(value) == {"__sqlcipher_blob__"}:
+        return base64.b64decode(value["__sqlcipher_blob__"], validate=True)
+    return value
 
 
 class Row(dict):
@@ -23,7 +38,7 @@ class Row(dict):
 
 class Cursor:
     def __init__(self, data):
-        self._rows = [Row(zip(data["columns"], row)) for row in data["rows"]]
+        self._rows = [Row(zip(data["columns"], map(decode_blob, row))) for row in data["rows"]]
         self._position = 0
         self.lastrowid = data["lastrowid"]
         self.rowcount = data["rowcount"]
@@ -80,10 +95,10 @@ class Connection:
         return response["result"]
 
     def execute(self, sql, parameters=()):
-        return Cursor(self._request("execute", sql=sql, parameters=parameters))
+        return Cursor(self._request("execute", sql=sql, parameters=encode_parameters(parameters)))
 
     def executemany(self, sql, parameters):
-        return Cursor(self._request("executemany", sql=sql, parameters=list(parameters)))
+        return Cursor(self._request("executemany", sql=sql, parameters=encode_parameters(list(parameters))))
 
     def executescript(self, sql):
         return Cursor(self._request("executescript", sql=sql))

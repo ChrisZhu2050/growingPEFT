@@ -18,6 +18,16 @@
   const block = (title, body, className = "") =>
     `<section class="training-block${className ? ` ${className}` : ""}"><h2>${title}</h2>${body}</section>`;
   const listBlock = block("Saved records", '<div class="training-list saved-records"></div>');
+  const questionCard = () => `<fieldset class="question-card"><legend>Question</legend><div class="training-grid">
+      ${field("Question type", '<select name="question_type" required></select>')}
+      ${field("Question", area("question", "required"), true)}
+      ${["a", "b", "c", "d"].map(letter => field(`Option ${letter.toUpperCase()}`, input(`option_${letter}`, "required"))).join("")}
+      ${field("Correct answer", select("correct_answer", ["A", "B", "C", "D"]))}
+      ${field("Knowledge points", '<select name="knowledge_ids" multiple required></select>')}
+      <p class="knowledge-selection-status full" aria-live="polite"></p>
+      ${field("Explanation", area("explanation", "required"), true)}
+      <label class="training-field full check-field"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and explanation.</span></label>
+      </div><button type="button" data-action="remove-question">Remove question</button></fieldset>`;
 
   panels.knowledgeItems.innerHTML = block("Add knowledge point", `<form class="knowledge-form"><div class="training-grid">
     ${field("Type", select("knowledge_type", ["knowledge", "strategy"]))}
@@ -36,19 +46,28 @@
       ${field("Recognized text", area("ocr_text"), true)}
     </div><div class="training-actions"><button type="button" data-action="ocr">Recognize locally</button>
       <span class="ocr-status" role="status" aria-live="polite"></span></div>`);
-  panels.questions.innerHTML = block("Review and save question", `<form class="question-form"><div class="training-grid">
-      ${field("Section", select("section", ["Listening", "Language Form and Meaning", "Reading"]))}
-      ${field("Question type", input("question_type", "required"))}
-      ${field("Passage", area("passage"), true)}
-      ${field("Question", area("question", "required"), true)}
-      ${["a", "b", "c", "d"].map(letter => field(`Option ${letter.toUpperCase()}`, input(`option_${letter}`, "required"))).join("")}
-      ${field("Correct answer", select("correct_answer", ["A", "B", "C", "D"]))}
-      ${field("Primary knowledge point", '<select name="knowledge_point_id" required></select>')}
-      ${field("Additional knowledge points", '<select name="additional_knowledge_ids" multiple></select>')}
-      ${field("Explanation", area("explanation", "required"), true)}
-      <label class="training-field full check-field"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and explanation.</span></label>
-    </div><div class="training-actions"><button class="primary" type="submit">Save question</button>
-      <button type="button" data-action="reset-question">New question</button></div></form>`, "form-block") +
+  panels.questions.innerHTML = block("Review and save questions", `<form class="question-form"><div class="training-grid">
+      ${field("Section", '<select name="section" required></select>')}
+      ${field("Passage", '<select name="passage_id"></select>', true)}
+      ${field("Passage text", area("passage", 'rows="5"'), true)}
+      <div class="passage-audio full" hidden>
+        <p class="passage-audio-warning"></p>
+        <div class="passage-audio-existing" hidden>
+          <p class="passage-audio-name"></p>
+          <audio controls preload="metadata" aria-label="Existing passage audio"></audio>
+        </div>
+        ${field("Listening audio", input("passage_audio", 'type="file" accept=".mp3,.wav,.ogg,.webm,.mp4,.m4a,.flac,audio/mpeg,audio/wav,audio/x-wav,audio/wave,audio/ogg,audio/webm,audio/mp4,audio/x-m4a,audio/flac,audio/x-flac"'), true)}
+        <p>MP3, WAV, OGG, WebM, MP4, M4A or FLAC; maximum 50 MiB. Audio is saved with the questions.</p>
+        <div class="passage-audio-preview" hidden>
+          <p>Selected audio preview</p>
+          <audio controls preload="metadata" aria-label="Selected passage audio preview"></audio>
+        </div>
+      </div>
+    </div><div class="question-cards">${questionCard()}</div>
+    <div class="training-actions"><button type="button" data-action="add-question">Add another question</button>
+      <button class="primary" type="submit">Save questions</button>
+      <button type="button" data-action="reset-question">Clear form and start over</button></div>
+      <p class="question-save-status" role="status" aria-live="polite"></p></form>`, "form-block") +
       block("Find question by ID", `<div class="training-grid">${field("Question ID", input("lookup_id", 'type="number" min="1"'))}</div>
         <div class="training-actions"><button type="button" data-action="lookup">Find question</button></div>`) + listBlock;
 
@@ -110,6 +129,7 @@
   }
 
   const dialogueForm = panels.dialogues.querySelector("form");
+  const questionForm = panels.questions.querySelector("form");
   const defaults = {
     segment_weights: {opening: 1, knowledge: 1, item: 1, post_item: 1, chat: 1},
     reason_weights: {A: 1, B: 1, C: 1, D: 1, E: 1, F: 1},
@@ -123,7 +143,16 @@
     const response = await fetch(`/api/training${path}`, options);
     const data = await response.json();
     if (!response.ok) {
-      const detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
+      let detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data);
+      if (path === "/questions/batch" && Array.isArray(data.detail)) {
+        detail = data.detail.map(error => {
+          const location = error.loc ?? [];
+          const questionIndex = location.indexOf("questions");
+          const number = questionIndex >= 0 ? location[questionIndex + 1] : null;
+          const prefix = Number.isInteger(number) ? `Question ${number + 1}: ` : "";
+          return `${prefix}${error.msg}`;
+        }).join("\n");
+      }
       throw new Error(detail);
     }
     return data;
@@ -275,7 +304,143 @@
     });
   }
 
-  let questions = [], knowledge = [], dialogues = [], references = [], bases = [];
+  let questions = [], questionTypes = [], passages = [], knowledge = [], dialogues = [], references = [], bases = [];
+  const questionCards = questionForm.querySelector(".question-cards");
+  const passageAudioInput = questionForm.elements.passage_audio;
+  const passageAudioArea = questionForm.querySelector(".passage-audio");
+  const existingAudio = passageAudioArea.querySelector(".passage-audio-existing");
+  const localAudio = passageAudioArea.querySelector(".passage-audio-preview");
+  const maxPassageAudioBytes = 50 * 1024 * 1024;
+  const passageAudioTypes = new Set([
+    "audio/mpeg", "audio/wav", "audio/x-wav", "audio/wave", "audio/ogg",
+    "audio/webm", "audio/mp4", "audio/x-m4a", "audio/flac", "audio/x-flac",
+  ]);
+  const passageAudioExtensions = {
+    mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", webm: "audio/webm",
+    mp4: "audio/mp4", m4a: "audio/x-m4a", flac: "audio/flac",
+  };
+  let passageAudioUrl = null;
+  let passageAudioRevision = 0;
+  function passageAudioType(file) {
+    return file.type.toLowerCase() || passageAudioExtensions[file.name.split(".").pop().toLowerCase()] || "";
+  }
+  function passageAudioError(file) {
+    if (!file) return "";
+    if (!file.size) return "Audio must not be empty.";
+    if (file.size > maxPassageAudioBytes) return "Audio must be no larger than 50 MiB.";
+    if (!passageAudioTypes.has(passageAudioType(file))) return "Choose a supported audio format.";
+    return "";
+  }
+  function clearPassageAudio() {
+    passageAudioInput.value = "";
+    passageAudioInput.setCustomValidity("");
+    if (passageAudioUrl) URL.revokeObjectURL(passageAudioUrl);
+    passageAudioUrl = null;
+    localAudio.hidden = true;
+    localAudio.querySelector("audio").removeAttribute("src");
+  }
+  function readPassageAudio(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read the selected audio file."));
+      reader.onabort = () => reject(new Error("Reading the selected audio file was cancelled."));
+      reader.onload = () => resolve({
+        filename: file.name,
+        content_type: passageAudioType(file),
+        data: String(reader.result).split(",", 2)[1],
+      });
+      reader.readAsDataURL(file);
+    });
+  }
+  const cards = () => [...questionCards.querySelectorAll(".question-card")];
+  const cardField = (card, name) => card.querySelector(`[name="${name}"]`);
+  const knowledgeOrder = new WeakMap();
+  function updateKnowledgeSelection(card) {
+    const element = cardField(card, "knowledge_ids");
+    const selected = [...element.selectedOptions].map(option => option.value);
+    const previous = knowledgeOrder.get(card) ?? [];
+    const ordered = previous.filter(value => selected.includes(value));
+    for (const value of selected) {
+      if (!ordered.includes(value)) ordered.push(value);
+    }
+    knowledgeOrder.set(card, ordered);
+    const primary = [...element.options].find(option => option.value === ordered[0]);
+    card.querySelector(".knowledge-selection-status").textContent = primary
+      ? `Primary: ${primary.textContent}. First selected is primary; deselect it to change.`
+      : "Select one or more points. The first selected is primary; use Ctrl to select multiple.";
+    return ordered;
+  }
+  function updateQuestionCardLabels() {
+    const allCards = cards();
+    allCards.forEach((card, index) => {
+      card.querySelector("legend").textContent = `Question ${index + 1}`;
+      card.querySelector('[data-action="remove-question"]').hidden = allCards.length === 1;
+    });
+  }
+  function updateQuestionKnowledgeOptions(card) {
+    const element = cardField(card, "knowledge_ids");
+    const selectedValues = new Set([...element.selectedOptions].map(option => option.value));
+    setOptions(element, knowledge, x => x.id, x => `${x.id}: ${x.name}`);
+    for (const option of element.options) option.selected = selectedValues.has(option.value);
+    updateKnowledgeSelection(card);
+  }
+  function updateQuestionTypeOptions(section, resetSelection = false) {
+    const types = questionTypes.filter(row => row.section === section);
+    for (const card of cards()) {
+      const typeSelect = cardField(card, "question_type");
+      if (resetSelection) typeSelect.value = "";
+      setOptions(typeSelect, types, row => row.type, row => row.type);
+      typeSelect.disabled = types.length === 0;
+    }
+  }
+  function updatePassageField(preserveText = false) {
+    const passageId = questionForm.elements.passage_id.value;
+    const creating = passageId === "new";
+    const passageInput = questionForm.elements.passage;
+    const selectedPassage = passages.find(row => String(row.id) === passageId);
+    const passageField = passageInput.closest(".training-field");
+    const visible = creating || Boolean(selectedPassage);
+    const listening = questionForm.elements.section.value === "Listening" && visible;
+    const hasAudio = listening && (Boolean(selectedPassage?.has_audio) || passageAudioInput.files.length > 0);
+    passageField.hidden = !visible;
+    passageInput.disabled = !visible;
+    passageInput.required = visible && !hasAudio;
+    passageField.querySelector("span").textContent = selectedPassage
+      ? "Shared passage text (changes apply to linked questions)"
+      : "Passage text";
+    if (!preserveText) passageInput.value = selectedPassage?.content ?? "";
+    passageAudioArea.hidden = !listening;
+    passageAudioInput.disabled = !listening;
+    passageAudioArea.querySelector(".passage-audio-warning").textContent = selectedPassage
+      ? "This passage is shared among questions. Replacing its audio affects every linked question; leave the file empty to keep the existing audio."
+      : "Add a transcript, audio, or both.";
+    existingAudio.hidden = !(listening && selectedPassage?.has_audio);
+    const player = existingAudio.querySelector("audio");
+    if (!existingAudio.hidden) {
+      const src = `/api/training/passages/${encodeURIComponent(selectedPassage.id)}/audio?v=${passageAudioRevision}`;
+      if (player.getAttribute("src") !== src) player.setAttribute("src", src);
+      existingAudio.querySelector(".passage-audio-name").textContent =
+        `Existing audio: ${selectedPassage.audio_filename || "Audio"}${selectedPassage.audio_mime_type ? ` (${selectedPassage.audio_mime_type})` : ""}`;
+    } else {
+      player.removeAttribute("src");
+    }
+  }
+  function updatePassageOptions(section, resetSelection = false, preserveText = false) {
+    const passageSelect = questionForm.elements.passage_id;
+    const previous = passageSelect.value;
+    if (resetSelection) passageSelect.value = "";
+    const options = [
+      {id: "", label: "No passage"},
+      {id: "new", label: "Create new passage"},
+      ...passages.filter(row => row.section === section).map(row => ({
+        id: String(row.id),
+        label: `Passage ${row.id} · ${(row.content || row.audio_filename || "Audio passage").replace(/\s+/g, " ").slice(0, 100)}`,
+      })),
+    ];
+    setOptions(passageSelect, options, row => row.id, row => row.label);
+    if (passageSelect.value !== previous) clearPassageAudio();
+    updatePassageField(preserveText && passageSelect.value === previous);
+  }
   function filterQuestions() {
     const section = dialogueForm.elements.filter_section.value;
     const point = dialogueForm.elements.filter_exam_point.value;
@@ -283,13 +448,21 @@
     setOptions(dialogueForm.elements.question_id, filtered, x => x.id, x => `${x.id}: ${x.section} — ${x.question}`);
   }
   async function refreshAll() {
-    [questions, knowledge, dialogues, references, bases] = await Promise.all([
-      api("/questions"), api("/knowledge"), api("/dialogues"), api("/references"), api("/base-entries"),
+    [questions, questionTypes, passages, knowledge, dialogues, references, bases] = await Promise.all([
+      api("/questions"), api("/question-types"), api("/passages"), api("/knowledge"),
+      api("/dialogues"), api("/references"), api("/base-entries"),
     ]);
-    const questionForm = panels.questions.querySelector("form");
-    for (const name of ["knowledge_point_id", "additional_knowledge_ids"]) {
-      setOptions(questionForm.elements[name], knowledge, x => x.id, x => `${x.id}: ${x.name}`);
-    }
+    const sectionSelect = questionForm.elements.section;
+    setOptions(
+      sectionSelect,
+      [...new Set(questionTypes.map(row => row.section))],
+      section => section,
+      section => section,
+    );
+    updateQuestionTypeOptions(sectionSelect.value);
+    updatePassageOptions(sectionSelect.value, false, true);
+    for (const card of cards()) updateQuestionKnowledgeOptions(card);
+    updateQuestionCardLabels();
     renderKnowledgeTable(panels.knowledgeItems.querySelector(".saved-records"), knowledge);
     const filter = dialogueForm.elements.filter_exam_point;
     setOptions(filter, [{name: ""}, ...[...new Set(questions.map(x => x.exam_point))].sort().map(name => ({name}))],
@@ -298,17 +471,34 @@
     setOptions(panels.base.querySelector("form").elements.reference_response_id, references,
       x => x.id, x => `${x.id}: dialogue ${x.synthesis_prompt_id}${x.sample_id ? ` — ${x.sample_id}` : ""}`);
     renderRows(panels.questions.querySelector(".saved-records"), questions,
-      x => `${x.id} · ${x.section} · ${x.question}`,
+      x => `${x.id} · ${x.section} · ${x.question_type}${x.passage_id == null ? "" : ` · passage ${x.passage_id}`} · ${x.question}`,
       x => run(panels.questions, async () => {
+        if (cards().length > 1 && !window.confirm("Discard the unsaved questions and edit this question?")) return;
         const data = await api(`/questions/${x.id}`);
+        clearPassageAudio();
+        cards().slice(1).forEach(card => card.remove());
+        updateQuestionCardLabels();
+        const card = cards()[0];
+        questionForm.elements.section.value = data.section;
+        updateQuestionTypeOptions(data.section);
+        updatePassageOptions(data.section);
+        questionForm.elements.passage_id.value = data.passage_id == null ? "" : String(data.passage_id);
+        updatePassageField();
         for (const [key, value] of Object.entries(data)) {
-          if (questionForm.elements[key] && key !== "additional_knowledge_ids") questionForm.elements[key].value = value ?? "";
+          const element = cardField(card, key);
+          if (element && key !== "additional_knowledge_ids") {
+            element.value = value ?? "";
+          }
         }
-        for (const option of questionForm.elements.additional_knowledge_ids.options) {
-          option.selected = data.additional_knowledge_ids.includes(Number(option.value));
+        const selectedKnowledge = [data.knowledge_point_id, ...data.additional_knowledge_ids].map(String);
+        for (const option of cardField(card, "knowledge_ids").options) {
+          option.selected = selectedKnowledge.includes(option.value);
         }
+        knowledgeOrder.set(card, selectedKnowledge);
+        updateKnowledgeSelection(card);
         questionForm.dataset.editId = x.id;
-        questionForm.elements.verified.checked = false;
+        questionForm.querySelector('[data-action="add-question"]').hidden = true;
+        cardField(card, "verified").checked = false;
         showPreview(data, "Question details");
       }),
       x => removeRecord(panels.questions, `/questions/${x.id}`));
@@ -398,6 +588,7 @@
   });
   window.addEventListener("pagehide", () => {
     if (photographUrl) URL.revokeObjectURL(photographUrl);
+    if (passageAudioUrl) URL.revokeObjectURL(passageAudioUrl);
   });
   panels.questions.querySelector('[data-action="lookup"]').addEventListener("click", () => run(panels.questions, async () => {
     const id = panels.questions.querySelector('[name="lookup_id"]').value;
@@ -417,23 +608,117 @@
     });
   });
   panels.questions.querySelector('[data-action="reset-question"]').addEventListener("click", () => {
-    const form = panels.questions.querySelector("form");
-    form.reset();
-    delete form.dataset.editId;
+    if (cards().length > 1 && !window.confirm("Discard the unsaved questions?")) return;
+    questionForm.reset();
+    clearPassageAudio();
+    cards().slice(1).forEach(card => card.remove());
+    delete questionForm.dataset.editId;
+    questionForm.querySelector('[data-action="add-question"]').hidden = false;
+    questionForm.querySelector(".question-save-status").textContent = "";
+    knowledgeOrder.delete(cards()[0]);
+    updateKnowledgeSelection(cards()[0]);
+    updateQuestionCardLabels();
+    updateQuestionTypeOptions(questionForm.elements.section.value);
+    updatePassageOptions(questionForm.elements.section.value, true);
   });
-  panels.questions.querySelector("form").addEventListener("submit", event => {
+  questionForm.querySelector('[data-action="add-question"]').addEventListener("click", () => {
+    questionCards.insertAdjacentHTML("beforeend", questionCard());
+    updateQuestionTypeOptions(questionForm.elements.section.value);
+    updateQuestionKnowledgeOptions(cards().at(-1));
+    updateQuestionCardLabels();
+  });
+  questionCards.addEventListener("click", event => {
+    const button = event.target.closest('[data-action="remove-question"]');
+    if (!button || cards().length === 1) return;
+    if (!window.confirm("Remove this unsaved question?")) return;
+    button.closest(".question-card").remove();
+    updateQuestionCardLabels();
+  });
+  questionCards.addEventListener("change", event => {
+    if (event.target.matches('select[name="knowledge_ids"]')) {
+      updateKnowledgeSelection(event.target.closest(".question-card"));
+    }
+  });
+  questionForm.elements.section.addEventListener("change", () => {
+    clearPassageAudio();
+    updateQuestionTypeOptions(questionForm.elements.section.value, true);
+    updatePassageOptions(questionForm.elements.section.value, true);
+  });
+  questionForm.elements.passage_id.addEventListener("change", () => {
+    clearPassageAudio();
+    updatePassageField();
+  });
+  passageAudioInput.addEventListener("change", () => {
+    if (passageAudioUrl) URL.revokeObjectURL(passageAudioUrl);
+    passageAudioUrl = null;
+    const file = passageAudioInput.files[0];
+    const error = passageAudioError(file);
+    passageAudioInput.setCustomValidity(error);
+    if (file && !error) passageAudioUrl = URL.createObjectURL(file);
+    localAudio.hidden = !passageAudioUrl;
+    const player = localAudio.querySelector("audio");
+    if (passageAudioUrl) player.src = passageAudioUrl;
+    else player.removeAttribute("src");
+    updatePassageField(true);
+    if (!passageAudioInput.validity.valid) passageAudioInput.reportValidity();
+  });
+  questionForm.addEventListener("submit", event => {
     event.preventDefault();
     run(panels.questions, async () => {
-      const form = event.target;
-      const data = Object.fromEntries(new FormData(form));
-      data.knowledge_point_id = Number(data.knowledge_point_id);
-      data.additional_knowledge_ids = [...form.elements.additional_knowledge_ids.selectedOptions].map(x => Number(x.value));
-      data.verified = form.elements.verified.checked;
+      const form = event.currentTarget;
+      form.querySelector(".question-save-status").textContent = "";
+      const selectedPassage = form.elements.passage_id.value;
+      const currentPassage = passages.find(row => String(row.id) === selectedPassage);
+      const passageText = form.elements.passage.value;
+      const data = {
+        section: form.elements.section.value,
+        passage_id: selectedPassage && selectedPassage !== "new" ? Number(selectedPassage) : null,
+        passage: !selectedPassage || (currentPassage && passageText === (currentPassage.content ?? ""))
+          ? null : passageText,
+      };
+      const audioFile = passageAudioInput.files[0];
+      const audioError = passageAudioError(audioFile);
+      if (audioError) throw new Error(audioError);
+      if (selectedPassage && !passageText.trim() &&
+          !(data.section === "Listening" && (audioFile || currentPassage?.has_audio))) {
+        throw new Error("Enter passage text or select listening audio.");
+      }
+      const questionData = cards().map(card => {
+        const item = {};
+        for (const name of ["question_type", "question", "option_a", "option_b", "option_c",
+          "option_d", "correct_answer", "explanation"]) {
+          item[name] = cardField(card, name).value;
+        }
+        const selectedKnowledge = updateKnowledgeSelection(card).map(Number);
+        item.knowledge_point_id = selectedKnowledge[0];
+        item.additional_knowledge_ids = selectedKnowledge.slice(1);
+        item.verified = cardField(card, "verified").checked;
+        return item;
+      });
       const editId = form.dataset.editId;
-      await api(editId ? `/questions/${editId}` : "/questions", jsonOptions(editId ? "PUT" : "POST", data));
+      if (audioFile) data.passage_audio = await readPassageAudio(audioFile);
+      const saved = editId
+        ? [await api(`/questions/${editId}`, jsonOptions("PUT", {...data, ...questionData[0]}))]
+        : await api("/questions/batch", jsonOptions("POST", {...data, questions: questionData}));
+      const selectedSection = data.section;
       form.reset();
+      clearPassageAudio();
+      if (audioFile) passageAudioRevision += 1;
+      cards().slice(1).forEach(card => card.remove());
+      knowledgeOrder.delete(cards()[0]);
       delete form.dataset.editId;
+      form.querySelector('[data-action="add-question"]').hidden = false;
+      form.querySelector(".question-save-status").textContent =
+        `Saved question IDs: ${saved.map(question => question.id).join(", ")}.`;
+      updateQuestionCardLabels();
       await refreshAll();
+      form.elements.section.value = selectedSection;
+      updateQuestionTypeOptions(form.elements.section.value);
+      updatePassageOptions(selectedSection, true);
+      if (saved[0].passage_id != null) {
+        form.elements.passage_id.value = String(saved[0].passage_id);
+      }
+      updatePassageField();
     });
   });
   panels.dialogues.querySelector('[data-action="roster"]').addEventListener("click", () => run(panels.dialogues, async () => {

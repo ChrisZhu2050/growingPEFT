@@ -1,9 +1,24 @@
 """Private JSON-line bridge to the separately installed SQLCipher driver."""
 
+import base64
 import json
 import sys
 
 from sqlcipher3 import dbapi2 as sqlite
+
+
+def decode_parameters(value):
+    if isinstance(value, dict) and set(value) == {"__sqlcipher_blob__"}:
+        return base64.b64decode(value["__sqlcipher_blob__"], validate=True)
+    if isinstance(value, list):
+        return [decode_parameters(item) for item in value]
+    return value
+
+
+def encode_value(value):
+    if isinstance(value, bytes):
+        return {"__sqlcipher_blob__": base64.b64encode(value).decode("ascii")}
+    return value
 
 
 def main():
@@ -26,10 +41,10 @@ def main():
                 result = {}
             elif command in ("execute", "executemany", "executescript"):
                 cursor = getattr(connection, command)(request["sql"], *(
-                    [request["parameters"]] if command != "executescript" else []
+                    [decode_parameters(request["parameters"])] if command != "executescript" else []
                 ))
                 columns = [column[0] for column in cursor.description] if cursor.description else []
-                rows = cursor.fetchall() if columns else []
+                rows = [[encode_value(value) for value in row] for row in cursor.fetchall()] if columns else []
                 result = {"columns": columns, "rows": rows, "rowcount": cursor.rowcount,
                           "lastrowid": cursor.lastrowid}
             elif command in ("commit", "rollback"):

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import tempfile
@@ -11,9 +12,21 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
+from pydantic import ValidationError
 
-from services import ocr_worker, training_db, training_workflow
+from services import ocr_worker, training_api, training_db, training_workflow
 from services.training_api import router as question_router
+
+
+class PassageAudioLimitTest(unittest.TestCase):
+    def test_audio_size_limit(self):
+        size = 50 * 1024 * 1024
+        audio = {"filename": "test.wav", "content_type": "audio/wav"}
+        audio["data"] = base64.b64encode(b"a" * size).decode("ascii")
+        training_api.PassageAudioInput(**audio)
+        audio["data"] = base64.b64encode(b"a" * (size + 1)).decode("ascii")
+        with self.assertRaises(ValidationError):
+            training_api.PassageAudioInput(**audio)
 
 
 class OCRRequestTest(unittest.TestCase):
@@ -135,19 +148,171 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.addCleanup(self.password_patch.stop)
         self.addCleanup(self.client.__exit__, None, None, None)
 
-    def create_question(self):
+    def create_question(self, section="Language Form and Meaning", question_type="grammar",
+                        passage="", passage_id=None):
         knowledge = self.client.post("/api/training/knowledge", json={"name": "simple past", "type": "knowledge"})
         self.assertEqual(knowledge.status_code, 201, knowledge.text)
         question = {
-            "section": "Language Form and Meaning", "question_type": "grammar", "passage": "",
+            "section": section, "question_type": question_type, "passage": passage,
             "question": "She ___ to the park yesterday.", "option_a": "go", "option_b": "went",
             "option_c": "gone", "option_d": "going", "correct_answer": "B",
             "knowledge_point_id": knowledge.json()["id"], "explanation": "Yesterday requires the simple past.",
             "verified": True,
         }
+        if passage_id is not None:
+            question["passage_id"] = passage_id
+            question["passage"] = None
         response = self.client.post("/api/training/questions", json=question)
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
+
+    def listening_batch(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "listening", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "Detail", "question": "What did you hear?",
+            "option_a": "A", "option_b": "B", "option_c": "C", "option_d": "D",
+            "correct_answer": "A", "knowledge_point_id": knowledge["id"],
+            "explanation": "The speaker said A.", "verified": True,
+        }
+        audio = {"filename": "listening.wav", "content_type": "audio/wav",
+                 "data": base64.b64encode(b"recording\x00bytes\xff").decode("ascii")}
+        return {"section": "Listening", "passage_audio": audio, "questions": [item, item.copy()]}
+
+    def test_audio_only_batch_round_trip_shared_replacement_and_transcript(self):
+        payload = self.listening_batch()
+        response = self.client.post("/api/training/questions/batch", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        first, second = response.json()
+        passage_id = first["passage_id"]
+        self.assertEqual(second["passage_id"], passage_id)
+        self.assertIsNone(first["passage"])
+        passage = self.client.get("/api/training/passages").json()[0]
+        self.assertTrue(passage["has_audio"])
+        self.assertEqual(passage["audio_filename"], "listening.wav")
+        training_db.initialize()
+        audio = self.client.get(f"/api/training/passages/{passage_id}/audio")
+        self.assertEqual(audio.content, b"recording\x00bytes\xff")
+        self.assertEqual(audio.headers["content-type"], "audio/wav")
+        with training_db.connect() as connection:
+            row = connection.execute(
+                "SELECT typeof(audio_data) AS kind FROM user_agent.passages WHERE id = ?", (passage_id,)
+            ).fetchone()
+            self.assertEqual(row["kind"], "blob")
+        self.assertNotIn(b"recording\x00bytes\xff", training_db.USER_DB.read_bytes())
+
+        updated = {**payload, "passage_id": passage_id, "passage": "A reviewed transcript.",
+                   "passage_audio": {**payload["passage_audio"],
+                                     "data": base64.b64encode(b"new audio").decode("ascii")},
+                   "questions": [payload["questions"][0]]}
+        response = self.client.post("/api/training/questions/batch", json=updated)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(self.client.get(f"/api/training/passages/{passage_id}/audio").content, b"new audio")
+        self.assertEqual(self.client.get(f"/api/training/questions/{second['id']}").json()["passage"],
+                         "A reviewed transcript.")
+
+    def test_audio_validation_and_batch_failure_are_atomic(self):
+        payload = self.listening_batch()
+        invalid = {**payload, "passage_audio": {**payload["passage_audio"], "data": "!!!"}}
+        self.assertEqual(self.client.post("/api/training/questions/batch", json=invalid).status_code, 422)
+        invalid = {**payload, "passage_audio": {**payload["passage_audio"], "content_type": "text/html"}}
+        self.assertEqual(self.client.post("/api/training/questions/batch", json=invalid).status_code, 422)
+        invalid = {**payload, "section": "Reading"}
+        self.assertEqual(self.client.post("/api/training/questions/batch", json=invalid).status_code, 400)
+        with patch.object(training_api, "MAX_AUDIO_BYTES", 3):
+            self.assertEqual(self.client.post("/api/training/questions/batch", json=payload).status_code, 422)
+        payload["questions"][1]["knowledge_point_id"] = 999999
+        self.assertEqual(self.client.post("/api/training/questions/batch", json=payload).status_code, 400)
+        self.assertEqual(self.client.get("/api/training/passages").json(), [])
+        self.assertEqual(self.client.get("/api/training/questions").json(), [])
+        self.assertEqual(self.client.get("/api/training/passages/999/audio").status_code, 404)
+
+    def test_audio_replacement_blocked_if_shared_passage_has_dialogue(self):
+        payload = self.listening_batch()
+        result = self.client.post("/api/training/questions/batch", json=payload).json()
+        passage_id = result[0]["passage_id"]
+        with training_db.connect() as connection:
+            connection.execute(
+                """INSERT INTO synthesis_prompt (
+                       segment_type, reason, affective_context, code_mixing_pattern, history_length,
+                       required_learner_error, question_id, l1_policy, gold_answer_required,
+                       warm_up_component, knowledge_component_mastery, prompt
+                   ) VALUES ('opening', 'n/a', 'none', 'EN', 4, 'n/a', ?,
+                             'English only', 0, 'component', '{}', 'prompt')""",
+                (result[0]["id"],),
+            )
+        response = self.client.post("/api/training/questions/batch", json={
+            **payload, "passage_id": passage_id,
+            "passage_audio": {**payload["passage_audio"], "data": base64.b64encode(b"new").decode("ascii")},
+            "questions": [payload["questions"][0]],
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.client.get(f"/api/training/passages/{passage_id}/audio").content,
+                         b"recording\x00bytes\xff")
+
+    def test_audio_only_passage_requires_transcript_for_synthesis(self):
+        payload = self.listening_batch()
+        result = self.client.post("/api/training/questions/batch", json=payload).json()
+        params = {
+            "question_id": result[0]["id"], "count": 2, "provider": "DeepSeek",
+            "l1_policy": "English only", "mastery": {f"component-{i:02}": 0.0 for i in range(42)},
+            "roster_confirmed": True, "mastery_change_on_correct": 0.1,
+            "learner_errors": ["missed detail"], "segment_weights": {"item": 1},
+            "reason_weights": {"A": 1}, "affect_weights": {"none": 1}, "history_weights": {"4": 1},
+        }
+        with patch.object(training_workflow, "call_provider") as provider:
+            response = self.client.post("/api/training/dialogues/generate", json=params)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("transcript", response.json()["detail"])
+        provider.assert_not_called()
+        self.assertEqual(self.client.get("/api/training/dialogues").json(), [])
+        updated = self.client.post("/api/training/questions/batch", json={
+            "section": "Listening", "passage_id": result[0]["passage_id"],
+            "passage": "A reviewed transcript.", "questions": [payload["questions"][0]],
+        })
+        self.assertEqual(updated.status_code, 201, updated.text)
+        with patch.object(training_workflow, "call_provider", side_effect=self.fake_provider):
+            generated = self.client.post("/api/training/dialogues/generate", json=params)
+        self.assertEqual(generated.status_code, 200, generated.text)
+        self.assertTrue(generated.json()["complete"], generated.text)
+
+    def test_passage_audio_migration_preserves_existing_links(self):
+        question_id = self.create_question("Reading", "Detail", "Existing text.")
+        passage_id = self.client.get(f"/api/training/questions/{question_id}").json()["passage_id"]
+        with training_db.connect() as connection:
+            connection.executescript("""
+                PRAGMA foreign_keys = OFF;
+                DROP TRIGGER user_agent.question_passage_section_insert;
+                DROP TRIGGER user_agent.question_passage_section_update;
+                DROP TRIGGER user_agent.passage_section_matches_questions;
+                CREATE TABLE user_agent.legacy_passages (
+                    id INTEGER PRIMARY KEY, section TEXT NOT NULL, content TEXT NOT NULL
+                );
+                INSERT INTO user_agent.legacy_passages SELECT id, section, content FROM user_agent.passages;
+                DROP TABLE user_agent.passages;
+                ALTER TABLE user_agent.legacy_passages RENAME TO passages;
+                PRAGMA foreign_keys = ON;
+            """)
+        training_db.initialize()
+        training_db.initialize()
+        question = self.client.get(f"/api/training/questions/{question_id}").json()
+        self.assertEqual((question["passage_id"], question["passage"]), (passage_id, "Existing text."))
+        with training_db.connect() as connection:
+            columns = {row["name"]: row for row in connection.execute("PRAGMA user_agent.table_info(passages)")}
+            self.assertFalse(columns["content"]["notnull"])
+            self.assertEqual(columns["audio_data"]["type"], "BLOB")
+            self.assertIsNone(connection.execute("PRAGMA user_agent.foreign_key_check").fetchone())
+
+    def test_knowledge_list_is_ordered_by_numeric_id(self):
+        with training_db.connect() as connection:
+            connection.executemany(
+                "INSERT INTO user_agent.knowledge_item (id, type, name) VALUES (?, 'knowledge', ?)",
+                [(10, "Alpha"), (2, "Zulu"), (1, "Middle")],
+            )
+        response = self.client.get("/api/training/knowledge")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.json()], [1, 2, 10])
 
     def test_knowledge_mark_and_column_order(self):
         response = self.client.post(
@@ -199,6 +364,377 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual({key: saved[key] for key in question if key != "verified"},
                          {key: value for key, value in question.items() if key != "verified"})
         self.assertEqual(saved["exam_point"], knowledge["name"])
+        self.assertGreater(saved["question_type_id"], 0)
+
+    def test_questions_share_passage_but_keep_their_own_type(self):
+        passage_text = "A shared reading passage."
+        first_id = self.create_question("Reading", "Detail", passage_text)
+        first = self.client.get(f"/api/training/questions/{first_id}").json()
+        second_id = self.create_question(
+            "Reading", "Inference", passage_id=first["passage_id"]
+        )
+        second = self.client.get(f"/api/training/questions/{second_id}").json()
+
+        self.assertEqual(first["passage"], passage_text)
+        self.assertEqual(second["passage"], passage_text)
+        self.assertEqual(first["passage_id"], second["passage_id"])
+        self.assertEqual((first["section"], first["question_type"]), ("Reading", "Detail"))
+        self.assertEqual((second["section"], second["question_type"]), ("Reading", "Inference"))
+        self.assertNotEqual(first["question_type_id"], second["question_type_id"])
+        self.assertEqual(
+            training_workflow.exam_item(second)["passage"],
+            passage_text,
+        )
+        passages = self.client.get("/api/training/passages").json()
+        self.assertEqual(len(passages), 1)
+        self.assertEqual(passages[0]["content"], passage_text)
+
+        updated_payload = {
+            "section": second["section"],
+            "question_type": second["question_type"],
+            "passage_id": second["passage_id"],
+            "passage": "Updated shared passage.",
+            "question": second["question"],
+            "option_a": second["option_a"],
+            "option_b": second["option_b"],
+            "option_c": second["option_c"],
+            "option_d": second["option_d"],
+            "correct_answer": second["correct_answer"],
+            "knowledge_point_id": second["knowledge_point_id"],
+            "explanation": second["explanation"],
+            "additional_knowledge_ids": second["additional_knowledge_ids"],
+            "verified": True,
+        }
+        updated = self.client.put(
+            f"/api/training/questions/{second_id}", json=updated_payload
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(
+            self.client.get(f"/api/training/questions/{first_id}").json()["passage"],
+            "Updated shared passage.",
+        )
+
+    def test_batch_creates_questions_with_one_shared_passage(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "reading", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "Detail", "question": "Where?", "option_a": "Park",
+            "option_b": "Home", "option_c": "School", "option_d": "Office",
+            "correct_answer": "A", "knowledge_point_id": knowledge["id"],
+            "explanation": "The passage says park.", "verified": True,
+        }
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Reading", "passage": "A shared passage.",
+            "questions": [item, {**item, "question_type": "Inference", "question": "Why?"}],
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = response.json()
+        self.assertEqual(len(saved), 2)
+        self.assertNotEqual(saved[0]["id"], saved[1]["id"])
+        self.assertEqual(saved[0]["passage_id"], saved[1]["passage_id"])
+        self.assertEqual([row["question_type"] for row in saved], ["Detail", "Inference"])
+        self.assertEqual(len(self.client.get("/api/training/passages").json()), 1)
+        additional = self.client.post("/api/training/questions/batch", json={
+            "section": "Reading", "passage_id": saved[0]["passage_id"],
+            "questions": [{**item, "question_type": "Inference"}],
+        })
+        self.assertEqual(additional.status_code, 201, additional.text)
+        self.assertEqual(additional.json()[0]["passage_id"], saved[0]["passage_id"])
+        self.assertEqual(len(self.client.get("/api/training/passages").json()), 1)
+
+    def test_batch_rolls_back_passage_and_questions_on_later_failure(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "reading", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "Detail", "question": "Where?", "option_a": "Park",
+            "option_b": "Home", "option_c": "School", "option_d": "Office",
+            "correct_answer": "A", "knowledge_point_id": knowledge["id"],
+            "explanation": "The passage says park.", "verified": True,
+        }
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Reading", "passage": "A passage not to be saved.",
+            "questions": [item, {**item, "knowledge_point_id": 999999}],
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("Question 2", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/training/questions").json(), [])
+        self.assertEqual(self.client.get("/api/training/passages").json(), [])
+        self.assertEqual(self.client.get("/api/training/question-types").json(), [])
+
+    def test_batch_validates_all_questions_before_writing(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "grammar", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "grammar", "question": "Choose a verb.", "option_a": "A",
+            "option_b": "B", "option_c": "C", "option_d": "D", "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"], "explanation": "A is correct.",
+            "verified": True,
+        }
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Language Form and Meaning",
+            "questions": [item, {**item, "verified": False}],
+        })
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get("/api/training/questions").json(), [])
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Language Form and Meaning", "questions": [item],
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertIsNone(response.json()[0]["passage_id"])
+
+    def test_batch_existing_passage_change_rolls_back_on_failure(self):
+        question_id = self.create_question("Reading", "Detail", "Original passage.")
+        original = self.client.get(f"/api/training/questions/{question_id}").json()
+        item = {
+            "question_type": "Detail", "question": "Where?", "option_a": "Park",
+            "option_b": "Home", "option_c": "School", "option_d": "Office",
+            "correct_answer": "A", "knowledge_point_id": original["knowledge_point_id"],
+            "explanation": "The passage says park.", "verified": True,
+        }
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Reading", "passage_id": original["passage_id"],
+            "passage": "Changed passage.",
+            "questions": [item, {**item, "knowledge_point_id": 999999}],
+        })
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(
+            self.client.get(f"/api/training/questions/{question_id}").json()["passage"],
+            "Original passage.",
+        )
+        self.assertEqual(len(self.client.get("/api/training/questions").json()), 1)
+
+    def test_passage_update_is_blocked_when_a_linked_question_has_dialogue(self):
+        first_id = self.create_question("Reading", "Detail", "Shared passage.")
+        first = self.client.get(f"/api/training/questions/{first_id}").json()
+        second_id = self.create_question(
+            "Reading", "Inference", passage_id=first["passage_id"]
+        )
+        second = self.client.get(f"/api/training/questions/{second_id}").json()
+        with training_db.connect() as connection:
+            connection.execute(
+                """INSERT INTO synthesis_prompt (
+                       segment_type, reason, affective_context, code_mixing_pattern,
+                       history_length, required_learner_error, question_id, scenario,
+                       item_position, l1_policy, learner_name, gold_answer_required,
+                       warm_up_component, knowledge_component_mastery, session_context,
+                       prompt, dialogue
+                   ) VALUES (
+                       'opening', 'n/a', 'none', 'EN', 4, 'n/a', ?, NULL, NULL,
+                       'English only', NULL, 0, 'component', '{}', NULL, 'prompt', NULL
+                   )""",
+                (first_id,),
+            )
+        update_payload = {
+            "section": second["section"],
+            "question_type": second["question_type"],
+            "passage_id": second["passage_id"],
+            "passage": "Must remain unchanged.",
+            "question": second["question"],
+            "option_a": second["option_a"],
+            "option_b": second["option_b"],
+            "option_c": second["option_c"],
+            "option_d": second["option_d"],
+            "correct_answer": second["correct_answer"],
+            "knowledge_point_id": second["knowledge_point_id"],
+            "explanation": second["explanation"],
+            "additional_knowledge_ids": second["additional_knowledge_ids"],
+            "verified": True,
+        }
+        response = self.client.put(
+            f"/api/training/questions/{second_id}", json=update_payload
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("referenced by a dialogue", response.json()["detail"])
+        self.assertEqual(
+            self.client.get(f"/api/training/questions/{first_id}").json()["passage"],
+            "Shared passage.",
+        )
+
+    def test_passage_less_question_keeps_its_section(self):
+        question_id = self.create_question()
+        question = self.client.get(f"/api/training/questions/{question_id}").json()
+        self.assertEqual(question["section"], "Language Form and Meaning")
+        self.assertIsNone(question["passage_id"])
+        self.assertIsNone(question["passage"])
+
+    def test_question_cannot_link_to_passage_in_another_section(self):
+        passage_question_id = self.create_question("Reading", "Detail", "Reading passage.")
+        passage_id = self.client.get(
+            f"/api/training/questions/{passage_question_id}"
+        ).json()["passage_id"]
+        knowledge = self.client.post(
+            "/api/training/knowledge",
+            json={"name": "listening point", "type": "knowledge"},
+        ).json()
+        response = self.client.post("/api/training/questions", json={
+            "section": "Listening", "question_type": "Detail",
+            "passage_id": passage_id, "passage": None,
+            "question": "What did the speaker say?", "option_a": "A", "option_b": "B",
+            "option_c": "C", "option_d": "D", "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"], "explanation": "From the recording.",
+            "verified": True,
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Passage section must match", response.json()["detail"])
+
+    def test_question_passage_migration_preserves_rows_without_merging(self):
+        first_id = self.create_question(passage="Legacy shared-looking passage.")
+        second_id = self.create_question(passage="Legacy shared-looking passage.")
+        with training_db.connect() as connection:
+            connection.execute("DROP TRIGGER question_passage_section_insert")
+            connection.execute("DROP TRIGGER question_passage_section_update")
+            connection.execute("DROP TRIGGER passage_section_matches_questions")
+            connection.execute("UPDATE user_agent.questions SET passage_id = NULL")
+            connection.execute("ALTER TABLE user_agent.questions DROP COLUMN passage_id")
+            connection.execute("DROP TABLE user_agent.passages")
+            connection.execute("ALTER TABLE user_agent.questions ADD COLUMN passage TEXT")
+            connection.execute(
+                """UPDATE user_agent.questions SET passage = ?
+                   WHERE id IN (?, ?)""",
+                ("Legacy shared-looking passage.", first_id, second_id),
+            )
+
+        training_db.initialize()
+        first = self.client.get(f"/api/training/questions/{first_id}").json()
+        second = self.client.get(f"/api/training/questions/{second_id}").json()
+        with training_db.connect() as connection:
+            columns = [
+                row["name"] for row in connection.execute(
+                    "PRAGMA user_agent.table_info(questions)"
+                )
+            ]
+        self.assertNotIn("passage", columns)
+        self.assertIn("passage_id", columns)
+        self.assertEqual(first["passage"], "Legacy shared-looking passage.")
+        self.assertEqual(second["passage"], "Legacy shared-looking passage.")
+        self.assertNotEqual(first["passage_id"], second["passage_id"])
+
+    def test_question_type_options_are_listed_from_catalog(self):
+        with training_db.connect() as connection:
+            connection.executemany(
+                """INSERT INTO user_agent.question_type (section, type)
+                   VALUES (?, ?)""",
+                [
+                    ("Reading", "Inference"),
+                    ("Listening", "Detail"),
+                    ("Reading", "Detail"),
+                ],
+            )
+
+        response = self.client.get("/api/training/question-types")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [
+            {"section": "Listening", "type": "Detail"},
+            {"section": "Reading", "type": "Detail"},
+            {"section": "Reading", "type": "Inference"},
+        ])
+
+    def test_question_type_mapping_is_shared_and_updates(self):
+        question_id = self.create_question()
+        second_question_id = self.create_question()
+        with training_db.connect() as connection:
+            initial_ids = [
+                row["question_type_id"] for row in connection.execute(
+                    """SELECT question_type_id FROM user_agent.question_type_mapping
+                       WHERE question_id IN (?, ?) ORDER BY question_id""",
+                    (question_id, second_question_id),
+                )
+            ]
+            self.assertEqual(len(initial_ids), 2)
+            self.assertEqual(initial_ids[0], initial_ids[1])
+            self.assertEqual(connection.execute(
+                """SELECT COUNT(*) FROM user_agent.question_type
+                   WHERE section = ? AND type = ?""",
+                ("Language Form and Meaning", "grammar"),
+            ).fetchone()[0], 1)
+
+        updated = {
+            "section": "Reading", "question_type": "comprehension", "passage": "",
+            "question": "She ___ to the park yesterday.", "option_a": "go", "option_b": "went",
+            "option_c": "gone", "option_d": "going", "correct_answer": "B",
+            "knowledge_point_id": self.client.post(
+                "/api/training/knowledge", json={"name": "reading", "type": "knowledge"}
+            ).json()["id"],
+            "explanation": "Read the passage.", "verified": True,
+        }
+        response = self.client.put(f"/api/training/questions/{question_id}", json=updated)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["section"], "Reading")
+        self.assertEqual(response.json()["question_type"], "comprehension")
+        with training_db.connect() as connection:
+            row = connection.execute(
+                """SELECT qt.section, qt.type
+                   FROM user_agent.question_type_mapping AS mapping
+                   JOIN user_agent.question_type AS qt ON qt.id = mapping.question_type_id
+                   WHERE mapping.question_id = ?""",
+                (question_id,),
+            ).fetchone()
+        self.assertEqual((row["section"], row["type"]), ("Reading", "comprehension"))
+
+    def test_question_type_migration_backfills_existing_questions(self):
+        question_id = self.create_question()
+        with training_db.connect() as connection:
+            connection.execute(
+                "DELETE FROM user_agent.question_type_mapping WHERE question_id = ?",
+                (question_id,),
+            )
+            connection.execute(
+                """DELETE FROM user_agent.question_type
+                   WHERE section = ? AND type = ?""",
+                ("Language Form and Meaning", "grammar"),
+            )
+
+        training_db.initialize()
+        with training_db.connect() as connection:
+            row = connection.execute(
+                """SELECT qt.section, qt.type
+                   FROM user_agent.question_type_mapping AS mapping
+                   JOIN user_agent.question_type AS qt ON qt.id = mapping.question_type_id
+                   WHERE mapping.question_id = ?""",
+                (question_id,),
+            ).fetchone()
+        self.assertEqual((row["section"], row["type"]),
+                         ("Language Form and Meaning", "grammar"))
+
+    def test_question_type_migration_adds_description_column(self):
+        question_id = self.create_question()
+        with training_db.connect() as connection:
+            connection.execute(
+                "DELETE FROM user_agent.question_type_mapping WHERE question_id = ?",
+                (question_id,),
+            )
+            connection.executescript("""
+                DROP TABLE user_agent.question_type;
+                CREATE TABLE user_agent.question_type (
+                    id INTEGER PRIMARY KEY,
+                    section TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    UNIQUE (section, type)
+                );
+                INSERT INTO user_agent.question_type (section, type)
+                VALUES ('Language Form and Meaning', 'grammar');
+            """)
+
+        training_db.initialize()
+        with training_db.connect() as connection:
+            columns = [
+                row["name"] for row in connection.execute(
+                    "PRAGMA user_agent.table_info(question_type)"
+                )
+            ]
+            row = connection.execute(
+                """SELECT qt.section, qt.type, qt.description
+                   FROM user_agent.question_type_mapping AS mapping
+                   JOIN user_agent.question_type AS qt ON qt.id = mapping.question_type_id
+                   WHERE mapping.question_id = ?""",
+                (question_id,),
+            ).fetchone()
+        self.assertIn("description", columns)
+        self.assertEqual((row["section"], row["type"], row["description"]),
+                         ("Language Form and Meaning", "grammar", None))
 
     def test_knowledge_schema_migration_preserves_existing_rows(self):
         knowledge = self.client.post(

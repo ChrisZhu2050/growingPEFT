@@ -34,11 +34,26 @@ CREATE TABLE IF NOT EXISTS user_knowledge_mastery (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, knowledge_item_id)
 );
+CREATE TABLE IF NOT EXISTS question_type (
+    id INTEGER PRIMARY KEY,
+    section TEXT NOT NULL,
+    type TEXT NOT NULL,
+    description TEXT,
+    UNIQUE (section, type)
+);
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    section TEXT NOT NULL CHECK(section IN ('Listening', 'Language Form and Meaning', 'Reading')),
+    content TEXT,
+    audio_data BLOB,
+    audio_filename TEXT,
+    audio_mime_type TEXT
+);
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY,
     section TEXT NOT NULL CHECK(section IN ('Listening', 'Language Form and Meaning', 'Reading')),
     question_type TEXT NOT NULL,
-    passage TEXT,
+    passage_id INTEGER REFERENCES passages(id) ON DELETE RESTRICT,
     question TEXT NOT NULL,
     option_a TEXT NOT NULL,
     option_b TEXT NOT NULL,
@@ -47,6 +62,10 @@ CREATE TABLE IF NOT EXISTS questions (
     correct_answer TEXT NOT NULL CHECK(correct_answer IN ('A', 'B', 'C', 'D')),
     knowledge_point_id INTEGER NOT NULL REFERENCES knowledge_item(id),
     explanation TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS question_type_mapping (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    question_type_id INTEGER NOT NULL REFERENCES question_type(id)
 );
 CREATE TABLE IF NOT EXISTS question_knowledge_items (
     question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
@@ -156,6 +175,9 @@ def initialize():
             connection.executescript(schema)
             if path == USER_DB:
                 migrate_knowledge_item(connection)
+                migrate_question_types(connection)
+                migrate_passage_audio(connection)
+                migrate_question_passages(connection)
 
 
 def migrate_knowledge_item(connection):
@@ -192,6 +214,127 @@ def migrate_knowledge_item(connection):
     """)
     if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise RuntimeError("Knowledge-item migration left invalid foreign-key references.")
+
+
+def migrate_question_types(connection):
+    columns = [
+        row["name"] for row in connection.execute(
+            "PRAGMA table_info(question_type)"
+        )
+    ]
+    if "description" not in columns:
+        connection.execute("ALTER TABLE question_type ADD COLUMN description TEXT")
+
+    connection.executescript("""
+        INSERT OR IGNORE INTO question_type (section, type)
+        SELECT DISTINCT section, question_type FROM questions;
+        INSERT OR IGNORE INTO question_type_mapping (question_id, question_type_id)
+        SELECT q.id, qt.id
+        FROM questions AS q
+        JOIN question_type AS qt
+          ON qt.section = q.section AND qt.type = q.question_type;
+    """)
+
+
+def migrate_passage_audio(connection):
+    columns = {row["name"]: row for row in connection.execute("PRAGMA table_info(passages)")}
+    if (all(name in columns for name in ("audio_data", "audio_filename", "audio_mime_type"))
+            and not columns["content"]["notnull"]):
+        return
+
+    audio_columns = [
+        name if name in columns else "NULL"
+        for name in ("audio_data", "audio_filename", "audio_mime_type")
+    ]
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for name in (
+                "question_passage_section_insert", "question_passage_section_update",
+                "passage_section_matches_questions",
+            ):
+                connection.execute(f"DROP TRIGGER IF EXISTS {name}")
+            connection.execute("""
+                CREATE TABLE passages_migrating (
+                    id INTEGER PRIMARY KEY,
+                    section TEXT NOT NULL CHECK(section IN ('Listening', 'Language Form and Meaning', 'Reading')),
+                    content TEXT,
+                    audio_data BLOB,
+                    audio_filename TEXT,
+                    audio_mime_type TEXT
+                )
+            """)
+            connection.execute(f"""
+                INSERT INTO passages_migrating (id, section, content, audio_data, audio_filename, audio_mime_type)
+                SELECT id, section, content, {", ".join(audio_columns)} FROM passages
+            """)
+            connection.execute("DROP TABLE passages")
+            connection.execute("ALTER TABLE passages_migrating RENAME TO passages")
+            if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise RuntimeError("Passage audio migration left invalid foreign-key references.")
+    finally:
+        connection.execute("PRAGMA foreign_keys = ON")
+
+
+def migrate_question_passages(connection):
+    columns = [
+        row["name"] for row in connection.execute(
+            "PRAGMA table_info(questions)"
+        )
+    ]
+    if "passage_id" not in columns:
+        connection.execute(
+            "ALTER TABLE questions ADD COLUMN passage_id INTEGER "
+            "REFERENCES passages(id) ON DELETE RESTRICT"
+        )
+
+    if "passage" in columns:
+        legacy_rows = connection.execute(
+            """SELECT id, section, passage FROM questions
+               WHERE passage IS NOT NULL AND trim(passage) != ''
+               AND passage_id IS NULL ORDER BY id"""
+        ).fetchall()
+        for row in legacy_rows:
+            cursor = connection.execute(
+                "INSERT INTO passages (section, content) VALUES (?, ?)",
+                (row["section"], row["passage"]),
+            )
+            connection.execute(
+                "UPDATE questions SET passage_id = ? WHERE id = ?",
+                (cursor.lastrowid, row["id"]),
+            )
+        connection.execute("ALTER TABLE questions DROP COLUMN passage")
+
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS question_passage_section_insert
+           BEFORE INSERT ON questions
+           WHEN NEW.passage_id IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM passages
+                WHERE id = NEW.passage_id AND section = NEW.section
+            )
+           BEGIN SELECT RAISE(ABORT, 'Passage section must match question section'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS question_passage_section_update
+           BEFORE UPDATE OF passage_id, section ON questions
+           WHEN NEW.passage_id IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM passages
+                WHERE id = NEW.passage_id AND section = NEW.section
+            )
+           BEGIN SELECT RAISE(ABORT, 'Passage section must match question section'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS passage_section_matches_questions
+            BEFORE UPDATE OF section ON passages
+            WHEN EXISTS (
+                SELECT 1 FROM questions
+                WHERE passage_id = OLD.id AND section != NEW.section
+            )
+            BEGIN SELECT RAISE(ABORT, 'Passage section must match linked question sections'); END"""
+    )
 
 
 @contextmanager

@@ -121,6 +121,8 @@
     .training-field textarea { width: 100%; }
     .training-field input[type="checkbox"] { width: auto; }
     .training-field textarea { min-height: 65px; resize: vertical; }
+    .question-card { margin: 16px 0; padding: 12px; border: 1px solid #d0d7de; border-radius: 6px; min-width: 0; }
+    .question-card > button { margin-top: 12px; }
     #local-ocr-panel textarea[name="ocr_text"] { min-height: 300px; max-height: none; }
     .knowledge-form textarea { height: 120px; min-height: 120px; }
     .train-data-content .training-grid { grid-template-columns: minmax(0, 1fr); }
@@ -130,9 +132,13 @@
       align-items: center;
       gap: 12px;
     }
+    .train-data-content .training-field[hidden] { display: none; }
     .train-data-content .training-field.check-field { display: block; }
     .train-data-content .training-field.full { grid-column: 1 / -1; }
+    .passage-audio audio { display: block; width: min(400px, 100%); }
+    .passage-audio .training-field input[type="file"] { height: auto; }
     .train-data-content select[multiple] { height: auto; min-height: 120px; }
+    .question-card select[name="knowledge_ids"] { height: 180px; min-height: 180px; }
     .train-data-content .form-block h2 {
       margin: 16px 0 48px;
       text-align: center;

@@ -40,14 +40,28 @@ Knowledge points and problem-solving strategies are maintained in one table.
 
 The composite primary key allows one mastery record per user and learning point. No record means mastery has not yet been assessed.
 
-## 4. `questions`
+## 4. `passages`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | INTEGER | Primary key | Passage ID. |
+| `section` | TEXT | NOT NULL; `Listening`, `Language Form and Meaning`, or `Reading` | Exam section for the passage. |
+| `content` | TEXT | Optional | Shared reading passage or reviewed listening transcript. |
+| `audio_data` | BLOB | Optional | Listening audio stored in the encrypted database, up to 50 MiB. |
+| `audio_filename` | TEXT | Optional | Original audio filename. |
+| `audio_mime_type` | TEXT | Optional | Media type used for playback. |
+
+One passage belongs to one section and may be associated with multiple questions. Its content and audio are stored once. A passage must have text or, for Listening, audio. Audio and its filename and media type are saved together. Existing text-only passages retain their content during migration.
+Changing shared passage content or audio updates the source used by all linked questions. Block either change once any linked question has a dialogue synthesis record; downstream records remain snapshots. Audio-only listening passages require a reviewed transcript before dialogue synthesis or training data generation; the current training workflow uses text, not audio.
+
+## 5. `questions`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | INTEGER | Primary key | Question ID. |
 | `section` | TEXT | NOT NULL; `Listening`, `Language Form and Meaning`, or `Reading` | Exam section. |
 | `question_type` | TEXT | NOT NULL | For example, grammar, vocabulary, or verb form. |
-| `passage` | TEXT | Optional | Passage or listening transcript. |
+| `passage_id` | INTEGER | Optional; foreign key to `passages.id` | Shared passage; null for questions without a passage. |
 | `question` | TEXT | NOT NULL | Question text. |
 | `option_a` | TEXT | NOT NULL | Option A. |
 | `option_b` | TEXT | NOT NULL | Option B. |
@@ -57,7 +71,31 @@ The composite primary key allows one mastery record per user and learning point.
 | `knowledge_point_id` | INTEGER | NOT NULL; foreign key to `knowledge_item.id` | Primary exam point tested by the question. |
 | `explanation` | TEXT | NOT NULL | Why the answer is correct and each distractor is wrong. |
 
-## 5. `question_knowledge_items`
+Each question stores its own section and type, even when it shares a passage with other questions. A question's section must match its linked passage's section. Questions without a passage, such as grammar questions, retain their section and use a null `passage_id`.
+
+On migration, each nonempty legacy `questions.passage` value is moved into a passage record and linked to its question. Equal passage text is not automatically merged because it may represent distinct source material. Question details continue to expose the linked passage text to downstream workflows.
+
+## 6. `question_type`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | INTEGER | Primary key; auto-generated | Question type record ID. |
+| `section` | TEXT | NOT NULL | Exam section. |
+| `type` | TEXT | NOT NULL | Question type, such as grammar, vocabulary, or verb form. |
+| `description` | TEXT | Optional | Description of the question type. |
+
+The `(section, type)` pair is unique so questions with the same classification can share one record.
+
+## 7. `question_type_mapping`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `question_id` | INTEGER | Primary key; foreign key to `questions.id` | Question; each question can map to at most one type record. |
+| `question_type_id` | INTEGER | NOT NULL; foreign key to `question_type.id` | The question's section/type classification. |
+
+The application creates or reuses the `(section, type)` record when saving a question and updates its mapping when the question's classification changes. Initialization backfills mappings for questions already in the database.
+
+## 8. `question_knowledge_items`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
@@ -66,7 +104,7 @@ The composite primary key allows one mastery record per user and learning point.
 
 Each question has one primary point in `questions` and any additional points in `question_knowledge_items`. The composite primary key prevents duplicate additional points. The application must also ensure an additional point is not the primary point, including when either is changed. Read both locations to get all points for a question.
 
-## 6. `user_question_results`
+## 9. `user_question_results`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
