@@ -286,6 +286,9 @@ class TrainingWorkflowTest(unittest.TestCase):
                 DROP TRIGGER user_agent.question_passage_section_insert;
                 DROP TRIGGER user_agent.question_passage_section_update;
                 DROP TRIGGER user_agent.passage_section_matches_questions;
+                DROP TRIGGER user_agent.passage_amount_after_question_insert;
+                DROP TRIGGER user_agent.passage_amount_after_question_delete;
+                DROP TRIGGER user_agent.passage_amount_after_question_update;
                 CREATE TABLE user_agent.legacy_passages (
                     id INTEGER PRIMARY KEY, section TEXT NOT NULL, content TEXT NOT NULL
                 );
@@ -302,7 +305,85 @@ class TrainingWorkflowTest(unittest.TestCase):
             columns = {row["name"]: row for row in connection.execute("PRAGMA user_agent.table_info(passages)")}
             self.assertFalse(columns["content"]["notnull"])
             self.assertEqual(columns["audio_data"]["type"], "BLOB")
+            self.assertEqual(columns["difficulty"]["type"], "INTEGER")
+            self.assertEqual(columns["context"]["type"], "TEXT")
+            self.assertEqual(columns["amount"]["type"], "INTEGER")
+            self.assertEqual(
+                connection.execute(
+                    "SELECT context FROM user_agent.passages WHERE id = ?", (passage_id,)
+                ).fetchone()["context"],
+                "practice",
+            )
+            self.assertEqual(
+                connection.execute(
+                    "SELECT amount FROM user_agent.passages WHERE id = ?", (passage_id,)
+                ).fetchone()["amount"],
+                1,
+            )
             self.assertIsNone(connection.execute("PRAGMA user_agent.foreign_key_check").fetchone())
+
+    def test_passage_difficulty_and_context_round_trip_and_validation(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge",
+            json={"name": "reading", "type": "knowledge"},
+        ).json()
+        question = {
+            "section": "Reading",
+            "question_type": "Detail",
+            "passage": "A shared practice passage.",
+            "difficulty": 4,
+            "context": "practice",
+            "question": "Where?",
+            "option_a": "Park",
+            "option_b": "Home",
+            "option_c": "School",
+            "option_d": "Office",
+            "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"],
+            "explanation": "The passage says park.",
+            "verified": True,
+        }
+        created = self.client.post("/api/training/questions", json=question)
+        self.assertEqual(created.status_code, 201, created.text)
+        saved = created.json()
+        self.assertEqual(saved["passage_difficulty"], 4)
+        self.assertEqual(saved["passage_context"], "practice")
+        passage = self.client.get(
+            f"/api/training/passages/{saved['passage_id']}"
+        ).json()
+        self.assertEqual((passage["difficulty"], passage["context"]), (4, "practice"))
+
+        updated_payload = {
+            **question,
+            "passage_id": saved["passage_id"],
+            "passage": None,
+            "difficulty": 8,
+            "context": "mock",
+        }
+        updated = self.client.put(
+            f"/api/training/questions/{saved['id']}", json=updated_payload
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["passage_difficulty"], 8)
+        self.assertEqual(updated.json()["passage_context"], "mock")
+        cleared = self.client.put(
+            f"/api/training/questions/{saved['id']}",
+            json={**updated_payload, "difficulty": None, "context": None},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertIsNone(cleared.json()["passage_difficulty"])
+        self.assertIsNone(cleared.json()["passage_context"])
+
+        invalid_difficulty = {**question, "difficulty": 11}
+        self.assertEqual(
+            self.client.post("/api/training/questions", json=invalid_difficulty).status_code,
+            422,
+        )
+        invalid_context = {**question, "context": "exam"}
+        self.assertEqual(
+            self.client.post("/api/training/questions", json=invalid_context).status_code,
+            422,
+        )
 
     def test_knowledge_list_is_ordered_by_numeric_id(self):
         with training_db.connect() as connection:
@@ -381,6 +462,18 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual((first["section"], first["question_type"]), ("Reading", "Detail"))
         self.assertEqual((second["section"], second["question_type"]), ("Reading", "Inference"))
         self.assertNotEqual(first["question_type_id"], second["question_type_id"])
+        passage_details = self.client.get(
+            f"/api/training/passages/{first['passage_id']}"
+        )
+        self.assertEqual(passage_details.status_code, 200, passage_details.text)
+        self.assertEqual(passage_details.json()["question_count"], 2)
+        self.assertEqual(
+            [question["id"] for question in passage_details.json()["questions"]],
+            [first_id, second_id],
+        )
+        self.assertEqual(
+            passage_details.json()["questions"][0]["question"], first["question"]
+        )
         self.assertEqual(
             training_workflow.exam_item(second)["passage"],
             passage_text,
@@ -388,6 +481,9 @@ class TrainingWorkflowTest(unittest.TestCase):
         passages = self.client.get("/api/training/passages").json()
         self.assertEqual(len(passages), 1)
         self.assertEqual(passages[0]["content"], passage_text)
+        self.assertEqual(
+            self.client.get("/api/training/passages/999999").status_code, 404
+        )
 
         updated_payload = {
             "section": second["section"],
@@ -426,6 +522,7 @@ class TrainingWorkflowTest(unittest.TestCase):
         }
         response = self.client.post("/api/training/questions/batch", json={
             "section": "Reading", "passage": "A shared passage.",
+            "difficulty": 6, "context": "practice",
             "questions": [item, {**item, "question_type": "Inference", "question": "Why?"}],
         })
         self.assertEqual(response.status_code, 201, response.text)
@@ -435,6 +532,8 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(saved[0]["passage_id"], saved[1]["passage_id"])
         self.assertEqual([row["question_type"] for row in saved], ["Detail", "Inference"])
         self.assertEqual(len(self.client.get("/api/training/passages").json()), 1)
+        passage = self.client.get(f"/api/training/passages/{saved[0]['passage_id']}").json()
+        self.assertEqual((passage["difficulty"], passage["context"]), (6, "practice"))
         additional = self.client.post("/api/training/questions/batch", json={
             "section": "Reading", "passage_id": saved[0]["passage_id"],
             "questions": [{**item, "question_type": "Inference"}],
@@ -442,6 +541,59 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(additional.status_code, 201, additional.text)
         self.assertEqual(additional.json()[0]["passage_id"], saved[0]["passage_id"])
         self.assertEqual(len(self.client.get("/api/training/passages").json()), 1)
+        passage = self.client.get(
+            f"/api/training/passages/{saved[0]['passage_id']}"
+        ).json()
+        self.assertEqual((passage["difficulty"], passage["context"]), (6, "practice"))
+        self.assertEqual(passage["amount"], 3)
+
+        removed = self.client.delete(
+            f"/api/training/questions/{additional.json()[0]['id']}"
+        )
+        self.assertEqual(removed.status_code, 200, removed.text)
+        passage = self.client.get(
+            f"/api/training/passages/{saved[0]['passage_id']}"
+        ).json()
+        self.assertEqual(passage["amount"], 2)
+
+    def test_passage_amount_tracks_question_reassignment(self):
+        first_id = self.create_question("Reading", "Detail", "First passage.")
+        second_id = self.create_question("Reading", "Inference", "Second passage.")
+        first = self.client.get(f"/api/training/questions/{first_id}").json()
+        second = self.client.get(f"/api/training/questions/{second_id}").json()
+
+        moved = self.client.put(
+            f"/api/training/questions/{second_id}",
+            json={
+                "section": second["section"],
+                "question_type": second["question_type"],
+                "passage_id": first["passage_id"],
+                "passage": None,
+                "question": second["question"],
+                "option_a": second["option_a"],
+                "option_b": second["option_b"],
+                "option_c": second["option_c"],
+                "option_d": second["option_d"],
+                "correct_answer": second["correct_answer"],
+                "knowledge_point_id": second["knowledge_point_id"],
+                "explanation": second["explanation"],
+                "additional_knowledge_ids": second["additional_knowledge_ids"],
+                "verified": True,
+            },
+        )
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(
+            self.client.get(
+                f"/api/training/passages/{first['passage_id']}"
+            ).json()["amount"],
+            2,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/training/passages/{second['passage_id']}"
+            ).json()["amount"],
+            0,
+        )
 
     def test_batch_rolls_back_passage_and_questions_on_later_failure(self):
         knowledge = self.client.post(
@@ -483,7 +635,103 @@ class TrainingWorkflowTest(unittest.TestCase):
             "section": "Language Form and Meaning", "questions": [item],
         })
         self.assertEqual(response.status_code, 201, response.text)
-        self.assertIsNone(response.json()[0]["passage_id"])
+        self.assertIsNotNone(response.json()[0]["passage_id"])
+        self.assertIsNone(response.json()[0]["passage"])
+
+    def test_batch_grammar_questions_share_passage(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "grammar", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "grammar", "question": "Choose a verb.", "option_a": "A",
+            "option_b": "B", "option_c": "C", "option_d": "D", "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"], "explanation": "A is correct.",
+            "verified": True,
+        }
+        response = self.client.post("/api/training/questions/batch", json={
+            "section": "Language Form and Meaning", "questions": [item, item],
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        first, second = response.json()
+        self.assertIsNotNone(first["passage_id"])
+        self.assertIsNotNone(second["passage_id"])
+        self.assertEqual(first["passage_id"], second["passage_id"])
+        self.assertEqual(len(self.client.get("/api/training/passages").json()), 1)
+
+    def test_verified_questions_allow_optional_explanations(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "grammar", "type": "knowledge"}
+        ).json()
+        item = {
+            "question_type": "grammar", "question": "Choose a verb.", "option_a": "A",
+            "option_b": "B", "option_c": "C", "option_d": "D", "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"], "verified": True,
+        }
+        single = self.client.post("/api/training/questions", json={
+            "section": "Language Form and Meaning", **item,
+        })
+        self.assertEqual(single.status_code, 201, single.text)
+        self.assertEqual(single.json()["explanation"], "")
+
+        batch = self.client.post("/api/training/questions/batch", json={
+            "section": "Language Form and Meaning",
+            "questions": [{**item, "explanation": ""}, {**item, "explanation": "A is correct."}],
+        })
+        self.assertEqual(batch.status_code, 201, batch.text)
+        self.assertEqual([q["explanation"] for q in batch.json()], ["", "A is correct."])
+
+        updated = self.client.put(f"/api/training/questions/{single.json()['id']}", json={
+            "section": "Language Form and Meaning", **item, "explanation": "   ",
+        })
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["explanation"], "")
+
+        unreviewed = self.client.post("/api/training/questions", json={
+            "section": "Language Form and Meaning", **item, "verified": False,
+        })
+        self.assertEqual(unreviewed.status_code, 422)
+
+    def test_unreviewed_draft_requires_review_before_synthesis(self):
+        knowledge = self.client.post(
+            "/api/training/knowledge", json={"name": "grammar", "type": "knowledge"}
+        ).json()
+        draft = {
+            "section": "Language Form and Meaning", "question_type": "grammar",
+            "question": "Choose a verb.", "option_a": "A", "option_b": "B",
+            "option_c": "C", "option_d": "D", "correct_answer": "A",
+            "knowledge_point_id": knowledge["id"], "explanation": "",
+        }
+        response = self.client.post("/api/training/question-drafts", json=draft)
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = response.json()
+        self.assertEqual(saved["verified"], 0)
+        self.assertEqual(saved["explanation"], "")
+        self.assertIsNotNone(saved["passage_id"])
+        params = {
+            "question_id": saved["id"], "count": 2, "provider": "DeepSeek",
+            "l1_policy": "English only", "mastery": {f"component-{i:02}": 0.0 for i in range(42)},
+            "roster_confirmed": True, "mastery_change_on_correct": 0.1,
+            "learner_errors": ["missed detail"], "segment_weights": {"item": 1},
+            "reason_weights": {"A": 1}, "affect_weights": {"none": 1}, "history_weights": {"4": 1},
+        }
+        with patch.object(training_workflow, "call_provider") as provider:
+            response = self.client.post("/api/training/dialogues/generate", json=params)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("Review", response.json()["detail"])
+        provider.assert_not_called()
+        reviewed = self.client.put(f"/api/training/questions/{saved['id']}", json={
+            **draft, "passage_id": saved["passage_id"],
+            "explanation": "A is correct; the other options are incorrect.", "verified": True,
+        })
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["verified"], 1)
+
+    def test_grammar_questions_can_share_an_existing_passage(self):
+        first_id = self.create_question()
+        first = self.client.get(f"/api/training/questions/{first_id}").json()
+        second_id = self.create_question(passage_id=first["passage_id"])
+        second = self.client.get(f"/api/training/questions/{second_id}").json()
+        self.assertEqual(first["passage_id"], second["passage_id"])
 
     def test_batch_existing_passage_change_rolls_back_on_failure(self):
         question_id = self.create_question("Reading", "Detail", "Original passage.")
@@ -553,11 +801,11 @@ class TrainingWorkflowTest(unittest.TestCase):
             "Shared passage.",
         )
 
-    def test_passage_less_question_keeps_its_section(self):
+    def test_grammar_question_gets_a_passage_and_keeps_its_section(self):
         question_id = self.create_question()
         question = self.client.get(f"/api/training/questions/{question_id}").json()
         self.assertEqual(question["section"], "Language Form and Meaning")
-        self.assertIsNone(question["passage_id"])
+        self.assertIsNotNone(question["passage_id"])
         self.assertIsNone(question["passage"])
 
     def test_question_cannot_link_to_passage_in_another_section(self):
@@ -583,10 +831,16 @@ class TrainingWorkflowTest(unittest.TestCase):
     def test_question_passage_migration_preserves_rows_without_merging(self):
         first_id = self.create_question(passage="Legacy shared-looking passage.")
         second_id = self.create_question(passage="Legacy shared-looking passage.")
+        empty_id = self.create_question()
         with training_db.connect() as connection:
             connection.execute("DROP TRIGGER question_passage_section_insert")
             connection.execute("DROP TRIGGER question_passage_section_update")
             connection.execute("DROP TRIGGER passage_section_matches_questions")
+            connection.execute("DROP TRIGGER question_passage_required_insert")
+            connection.execute("DROP TRIGGER question_passage_required_update")
+            connection.execute("DROP TRIGGER passage_amount_after_question_insert")
+            connection.execute("DROP TRIGGER passage_amount_after_question_delete")
+            connection.execute("DROP TRIGGER passage_amount_after_question_update")
             connection.execute("UPDATE user_agent.questions SET passage_id = NULL")
             connection.execute("ALTER TABLE user_agent.questions DROP COLUMN passage_id")
             connection.execute("DROP TABLE user_agent.passages")
@@ -600,6 +854,7 @@ class TrainingWorkflowTest(unittest.TestCase):
         training_db.initialize()
         first = self.client.get(f"/api/training/questions/{first_id}").json()
         second = self.client.get(f"/api/training/questions/{second_id}").json()
+        empty = self.client.get(f"/api/training/questions/{empty_id}").json()
         with training_db.connect() as connection:
             columns = [
                 row["name"] for row in connection.execute(
@@ -611,6 +866,8 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(first["passage"], "Legacy shared-looking passage.")
         self.assertEqual(second["passage"], "Legacy shared-looking passage.")
         self.assertNotEqual(first["passage_id"], second["passage_id"])
+        self.assertIsNotNone(empty["passage_id"])
+        self.assertIsNone(empty["passage"])
 
     def test_question_type_options_are_listed_from_catalog(self):
         with training_db.connect() as connection:
@@ -628,9 +885,101 @@ class TrainingWorkflowTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [
             {"section": "Listening", "type": "Detail"},
-            {"section": "Reading", "type": "Detail"},
             {"section": "Reading", "type": "Inference"},
+            {"section": "Reading", "type": "Detail"},
         ])
+
+    def test_question_analysis_filters_candidates_and_validates_model_selection(self):
+        with training_db.connect() as connection:
+            connection.execute(
+                "INSERT INTO user_agent.question_type (id, section, type) VALUES (10, 'Reading', 'Detail')"
+            )
+            connection.execute(
+                "INSERT INTO user_agent.question_type (id, section, type) VALUES (11, 'Listening', 'Inference')"
+            )
+            connection.execute(
+                """INSERT INTO user_agent.knowledge_item (id, type, category, name)
+                   VALUES (20, 'strategy', 'Reading', 'Find details')"""
+            )
+            connection.execute(
+                """INSERT INTO user_agent.knowledge_item (id, type, category, name)
+                   VALUES (21, 'strategy', 'Listening', 'Listen for details')"""
+            )
+        runtime = Mock()
+        runtime.analyze_question.return_value = json.dumps({
+            "question_type_id": 10, "knowledge_point_ids": [20], "correct_answer": " A. Park ",
+        })
+        self.client.app.state.ocr_runtime = runtime
+        response = self.client.post("/api/training/question-analysis", json={
+            "section": "Reading", "question": "Where did she go? A. Park B. Home",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["question_type"]["id"], 10)
+        self.assertEqual([point["id"] for point in response.json()["knowledge_points"]], [20])
+        self.assertEqual(response.json()["correct_answer"], "A. Park")
+        prompt = runtime.analyze_question.call_args.args[0]
+        self.assertIn("Find details", prompt)
+        self.assertIn("correct_answer", prompt)
+        self.assertNotIn("Listen for details", prompt)
+        self.assertNotIn("Inference", prompt)
+        for invalid in (
+            '{"question_type_id":11,"knowledge_point_ids":[20],"correct_answer":"A"}',
+            '{"question_type_id":10,"knowledge_point_ids":[21],"correct_answer":"A"}',
+            '{"question_type_id":10,"knowledge_point_ids":[20,20],"correct_answer":"A"}',
+            '{"question_type_id":10,"knowledge_point_ids":[true],"correct_answer":"A"}',
+            '{"question_type_id":10,"knowledge_point_ids":[],"correct_answer":""}',
+            '{"question_type_id":10,"knowledge_point_ids":[],"correct_answer":42}',
+            '{"question_type_id":10,"knowledge_point_ids":[]}',
+            "not JSON",
+        ):
+            runtime.analyze_question.return_value = invalid
+            self.assertEqual(self.client.post("/api/training/question-analysis", json={
+                "section": "Reading", "question": "Where did she go?",
+            }).status_code, 502)
+        runtime.analyze_question.return_value = '{"question_type_id":10,"knowledge_point_ids":[],"correct_answer":null}'
+        response = self.client.post("/api/training/question-analysis", json={
+            "section": "Reading", "question": "Where did she go?",
+        })
+        self.assertEqual(response.json()["knowledge_points"], [])
+        self.assertIsNone(response.json()["correct_answer"])
+
+    def test_question_analysis_grammar_category_and_missing_candidates(self):
+        with training_db.connect() as connection:
+            connection.execute(
+                """INSERT INTO user_agent.question_type (id, section, type)
+                   VALUES (10, 'Language Form and Meaning', 'Verb form')"""
+            )
+            connection.execute(
+                """INSERT INTO user_agent.knowledge_item (id, type, category, name)
+                   VALUES (20, 'knowledge', 'grammar', 'Past tense')"""
+            )
+        runtime = Mock()
+        runtime.analyze_question.return_value = '{"question_type_id":10,"knowledge_point_ids":[20],"correct_answer":"B. went"}'
+        self.client.app.state.ocr_runtime = runtime
+        response = self.client.post("/api/training/question-analysis", json={
+            "section": "Language Form and Meaning", "question": "She went home.",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["knowledge_points"][0]["name"], "Past tense")
+        runtime.reset_mock()
+        response = self.client.post("/api/training/question-analysis", json={
+            "section": "Reading", "question": "A question",
+        })
+        self.assertEqual(response.status_code, 400)
+        runtime.analyze_question.assert_not_called()
+        with training_db.connect() as connection:
+            connection.execute(
+                "INSERT INTO user_agent.question_type (section, type) VALUES ('Reading', 'Detail')"
+            )
+        response = self.client.post("/api/training/question-analysis", json={
+            "section": "Reading", "question": "A question",
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("No knowledge points", response.json()["detail"])
+        runtime.analyze_question.assert_not_called()
+        self.assertEqual(self.client.post("/api/training/question-analysis", json={
+            "section": "Reading", "question": "   ",
+        }).status_code, 422)
 
     def test_question_type_mapping_is_shared_and_updates(self):
         question_id = self.create_question()

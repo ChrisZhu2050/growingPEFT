@@ -47,6 +47,8 @@ The six Train Data tabs use local SQLite files under `data`. Select and review a
 
 Use **Tool → Local OCR** to recognize question images and copy the reviewed text into **Train Data → Question Import**. Images are processed locally by the loaded Qwen3-VL-4B model; no separate OCR model is started. Chat and image recognition share one model and cannot run simultaneously. The model attempts to omit handwriting, but may misread, omit, or invent text; review all text, question, answer, and explanation against the original before saving.
 
+Use **Tool → Question Analysis** to select a section and classify a pasted question using the same local model. It selects from question types and learning points in the database; learning-point categories are `Listening`, `Reading`, and `grammar` (or `Language Form and Meaning`) for their respective sections. Include the options and any needed passage or transcript, and review the suggested type, directly tested points, and correct answer before using them.
+
 For dialogue synthesis, provide a confirmed 42- or 45-component roster, an error library matching the selected question's primary knowledge point, sampling weights, and the mastery change for a correctly completed item. Review generated content; structural validation does not guarantee its teaching quality or factual correctness.
 
 ### Database protection

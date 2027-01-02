@@ -275,6 +275,34 @@ class ModelRuntime:
             )
             return reply
 
+    def analyze_question(self, prompt):
+        if not self._lock.acquire(blocking=False):
+            raise HTTPException(429, "The local model is busy. Wait for the current task to finish.")
+        try:
+            if (self._model is None or self._tokenizer is None or self._processor is None
+                    or self._model_key != VISION_MODEL_KEY):
+                raise HTTPException(409, "Load Qwen3-VL-4B to analyze questions.")
+            try:
+                rendered = render(self._tokenizer, [{"role": "user", "content": prompt}], enable_thinking=False)
+                encoded = self._tokenizer(rendered, return_tensors="pt").to(self._model.device)
+                with torch.inference_mode():
+                    output = self._model.generate(
+                        **encoded, max_new_tokens=512, do_sample=False,
+                        pad_token_id=self._tokenizer.eos_token_id,
+                    )
+                generated = output[0][encoded.input_ids.shape[1]:]
+                if len(generated) >= 512:
+                    raise HTTPException(502, "The model's analysis was truncated. Please retry.")
+                return self._tokenizer.decode(generated, skip_special_tokens=True).strip()
+            except torch.cuda.OutOfMemoryError as error:
+                torch.cuda.empty_cache()
+                raise HTTPException(503, "Not enough GPU memory for question analysis. Stop other models and retry.") from error
+            except (RuntimeError, ValueError) as error:
+                logger.exception("Local question analysis failed.")
+                raise HTTPException(502, "Local question analysis failed. Check the web service logs.") from error
+        finally:
+            self._lock.release()
+
     def recognize_question(self, image_data):
         if not self._lock.acquire(blocking=False):
             raise HTTPException(429, "The local model is busy. Wait for the current task to finish.")

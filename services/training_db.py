@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS passages (
     content TEXT,
     audio_data BLOB,
     audio_filename TEXT,
-    audio_mime_type TEXT
+    audio_mime_type TEXT,
+    difficulty INTEGER CHECK(difficulty BETWEEN 1 AND 10),
+    context TEXT CHECK(context IN ('practice', 'mock')),
+    amount INTEGER NOT NULL DEFAULT 0 CHECK(amount >= 0)
 );
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY,
@@ -61,7 +64,8 @@ CREATE TABLE IF NOT EXISTS questions (
     option_d TEXT NOT NULL,
     correct_answer TEXT NOT NULL CHECK(correct_answer IN ('A', 'B', 'C', 'D')),
     knowledge_point_id INTEGER NOT NULL REFERENCES knowledge_item(id),
-    explanation TEXT NOT NULL
+    explanation TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 1 CHECK(verified IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS question_type_mapping (
     question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
@@ -175,9 +179,16 @@ def initialize():
             connection.executescript(schema)
             if path == USER_DB:
                 migrate_knowledge_item(connection)
+                migrate_question_review(connection)
                 migrate_question_types(connection)
+                context_added = migrate_passage_metadata(connection)
                 migrate_passage_audio(connection)
                 migrate_question_passages(connection)
+                if context_added:
+                    connection.execute(
+                        "UPDATE passages SET context = 'practice' WHERE context IS NULL"
+                    )
+                synchronize_passage_amounts(connection)
 
 
 def migrate_knowledge_item(connection):
@@ -216,6 +227,14 @@ def migrate_knowledge_item(connection):
         raise RuntimeError("Knowledge-item migration left invalid foreign-key references.")
 
 
+def migrate_question_review(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(questions)")}
+    if "verified" not in columns:
+        connection.execute(
+            "ALTER TABLE questions ADD COLUMN verified INTEGER NOT NULL DEFAULT 1 CHECK(verified IN (0, 1))"
+        )
+
+
 def migrate_question_types(connection):
     columns = [
         row["name"] for row in connection.execute(
@@ -234,6 +253,27 @@ def migrate_question_types(connection):
         JOIN question_type AS qt
           ON qt.section = q.section AND qt.type = q.question_type;
     """)
+
+
+def migrate_passage_metadata(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(passages)")}
+    if "difficulty" not in columns:
+        connection.execute(
+            "ALTER TABLE passages ADD COLUMN difficulty INTEGER "
+            "CHECK(difficulty BETWEEN 1 AND 10)"
+        )
+    context_added = "context" not in columns
+    if context_added:
+        connection.execute(
+            "ALTER TABLE passages ADD COLUMN context TEXT "
+            "CHECK(context IN ('practice', 'mock'))"
+        )
+    if "amount" not in columns:
+        connection.execute(
+            "ALTER TABLE passages ADD COLUMN amount INTEGER NOT NULL DEFAULT 0 "
+            "CHECK(amount >= 0)"
+        )
+    return context_added
 
 
 def migrate_passage_audio(connection):
@@ -262,12 +302,20 @@ def migrate_passage_audio(connection):
                     content TEXT,
                     audio_data BLOB,
                     audio_filename TEXT,
-                    audio_mime_type TEXT
+                    audio_mime_type TEXT,
+                    difficulty INTEGER CHECK(difficulty BETWEEN 1 AND 10),
+                    context TEXT CHECK(context IN ('practice', 'mock')),
+                    amount INTEGER NOT NULL DEFAULT 0 CHECK(amount >= 0)
                 )
             """)
             connection.execute(f"""
-                INSERT INTO passages_migrating (id, section, content, audio_data, audio_filename, audio_mime_type)
-                SELECT id, section, content, {", ".join(audio_columns)} FROM passages
+                INSERT INTO passages_migrating (
+                    id, section, content, audio_data, audio_filename, audio_mime_type,
+                    difficulty, context, amount
+                )
+                SELECT id, section, content, {", ".join(audio_columns)},
+                       difficulty, context, amount
+                FROM passages
             """)
             connection.execute("DROP TABLE passages")
             connection.execute("ALTER TABLE passages_migrating RENAME TO passages")
@@ -292,19 +340,36 @@ def migrate_question_passages(connection):
     if "passage" in columns:
         legacy_rows = connection.execute(
             """SELECT id, section, passage FROM questions
-               WHERE passage IS NOT NULL AND trim(passage) != ''
-               AND passage_id IS NULL ORDER BY id"""
+               WHERE passage_id IS NULL
+                 AND (section = 'Language Form and Meaning'
+                      OR (passage IS NOT NULL AND trim(passage) != ''))
+               ORDER BY id"""
         ).fetchall()
         for row in legacy_rows:
             cursor = connection.execute(
                 "INSERT INTO passages (section, content) VALUES (?, ?)",
-                (row["section"], row["passage"]),
+                (row["section"], row["passage"] if row["passage"] and row["passage"].strip() else None),
             )
             connection.execute(
                 "UPDATE questions SET passage_id = ? WHERE id = ?",
                 (cursor.lastrowid, row["id"]),
             )
         connection.execute("ALTER TABLE questions DROP COLUMN passage")
+    else:
+        legacy_rows = connection.execute(
+            """SELECT id, section, NULL AS passage FROM questions
+               WHERE section = 'Language Form and Meaning' AND passage_id IS NULL
+               ORDER BY id"""
+        ).fetchall()
+        for row in legacy_rows:
+            cursor = connection.execute(
+                "INSERT INTO passages (section, content) VALUES (?, NULL)",
+                (row["section"],),
+            )
+            connection.execute(
+                "UPDATE questions SET passage_id = ? WHERE id = ?",
+                (cursor.lastrowid, row["id"]),
+            )
 
     connection.execute(
         """CREATE TRIGGER IF NOT EXISTS question_passage_section_insert
@@ -327,6 +392,18 @@ def migrate_question_passages(connection):
            BEGIN SELECT RAISE(ABORT, 'Passage section must match question section'); END"""
     )
     connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS question_passage_required_insert
+           BEFORE INSERT ON questions
+           WHEN NEW.section = 'Language Form and Meaning' AND NEW.passage_id IS NULL
+           BEGIN SELECT RAISE(ABORT, 'Language Form and Meaning questions require a passage'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS question_passage_required_update
+           BEFORE UPDATE OF passage_id, section ON questions
+           WHEN NEW.section = 'Language Form and Meaning' AND NEW.passage_id IS NULL
+           BEGIN SELECT RAISE(ABORT, 'Language Form and Meaning questions require a passage'); END"""
+    )
+    connection.execute(
         """CREATE TRIGGER IF NOT EXISTS passage_section_matches_questions
             BEFORE UPDATE OF section ON passages
             WHEN EXISTS (
@@ -334,6 +411,48 @@ def migrate_question_passages(connection):
                 WHERE passage_id = OLD.id AND section != NEW.section
             )
             BEGIN SELECT RAISE(ABORT, 'Passage section must match linked question sections'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS passage_amount_after_question_insert
+           AFTER INSERT ON questions
+           WHEN NEW.passage_id IS NOT NULL
+           BEGIN
+               UPDATE passages
+               SET amount = (SELECT COUNT(*) FROM questions WHERE passage_id = NEW.passage_id)
+               WHERE id = NEW.passage_id;
+           END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS passage_amount_after_question_delete
+           AFTER DELETE ON questions
+           WHEN OLD.passage_id IS NOT NULL
+           BEGIN
+               UPDATE passages
+               SET amount = (SELECT COUNT(*) FROM questions WHERE passage_id = OLD.passage_id)
+               WHERE id = OLD.passage_id;
+           END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS passage_amount_after_question_update
+           AFTER UPDATE OF passage_id ON questions
+           WHEN NEW.passage_id IS NOT OLD.passage_id
+           BEGIN
+               UPDATE passages
+               SET amount = (SELECT COUNT(*) FROM questions WHERE passage_id = OLD.passage_id)
+               WHERE id = OLD.passage_id;
+               UPDATE passages
+               SET amount = (SELECT COUNT(*) FROM questions WHERE passage_id = NEW.passage_id)
+               WHERE id = NEW.passage_id;
+           END"""
+    )
+
+
+def synchronize_passage_amounts(connection):
+    connection.execute(
+        """UPDATE passages
+           SET amount = (
+               SELECT COUNT(*) FROM questions WHERE questions.passage_id = passages.id
+           )"""
     )
 
 

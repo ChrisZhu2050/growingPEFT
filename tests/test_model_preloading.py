@@ -102,6 +102,24 @@ class SharedVisionModelTests(unittest.TestCase):
             self.runtime.recognize_question(b"not an image")
         self.assertEqual(error.exception.status_code, 400)
 
+    def test_question_analysis_uses_loaded_vision_model(self):
+        with self.assertRaises(HTTPException) as error:
+            self.runtime.analyze_question("prompt")
+        self.assertEqual(error.exception.status_code, 409)
+        self.load_mock_vision_model()
+        tokenizer = self.processor.tokenizer
+        tokenizer.apply_chat_template.return_value = "rendered"
+        tokenizer.return_value = BatchEncoding({"input_ids": torch.tensor([[1, 2]])})
+        self.model.generate.return_value = torch.tensor([[1, 2, 10, 11]])
+        tokenizer.decode.return_value = '{"question_type_id":1,"knowledge_point_ids":[]}'
+        self.assertEqual(
+            self.runtime.analyze_question("classify this"),
+            '{"question_type_id":1,"knowledge_point_ids":[]}',
+        )
+        messages = tokenizer.apply_chat_template.call_args.args[0]
+        self.assertEqual(messages[0]["content"], "classify this")
+        self.model.generate.assert_called_once()
+
     def test_ocr_flags_output_that_reaches_token_limit(self):
         self.load_mock_vision_model()
         self.processor.apply_chat_template.return_value = BatchEncoding({

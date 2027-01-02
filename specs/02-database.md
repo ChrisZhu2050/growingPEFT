@@ -46,12 +46,17 @@ The composite primary key allows one mastery record per user and learning point.
 |---|---|---|---|
 | `id` | INTEGER | Primary key | Passage ID. |
 | `section` | TEXT | NOT NULL; `Listening`, `Language Form and Meaning`, or `Reading` | Exam section for the passage. |
-| `content` | TEXT | Optional | Shared reading passage or reviewed listening transcript. |
+| `content` | TEXT | Optional | Shared reading passage, reviewed listening transcript, or optional grammar context. |
 | `audio_data` | BLOB | Optional | Listening audio stored in the encrypted database, up to 50 MiB. |
 | `audio_filename` | TEXT | Optional | Original audio filename. |
 | `audio_mime_type` | TEXT | Optional | Media type used for playback. |
+| `difficulty` | INTEGER | Optional; `1 <= difficulty <= 10` | Passage difficulty, where `1` is easiest and `10` is hardest. |
+| `context` | TEXT | Optional; `practice` or `mock` | Whether the passage is used for practice or a mock exam. |
+| `amount` | INTEGER | NOT NULL; `amount >= 0`; default `0` | Number of questions currently linked to the passage. |
 
-One passage belongs to one section and may be associated with multiple questions. Its content and audio are stored once. A passage must have text or, for Listening, audio. Audio and its filename and media type are saved together. Existing text-only passages retain their content during migration.
+One passage belongs to one section and may be associated with multiple questions in that section. Its content and audio are stored once. Reading passages must have text; Listening passages must have text or audio; Language Form and Meaning passages may have null content. Audio and its filename and media type are saved together. Existing text-only passages retain their content during migration.
+Existing passages receive `context = practice` when the context column is added. New or explicitly updated passages may leave `difficulty` and `context` unset.
+`amount` is synchronized by database triggers when linked questions are inserted, deleted, or moved to another passage. Initialization recalculates every existing passage amount from `questions` to repair older records and ensure the field matches the actual links.
 Changing shared passage content or audio updates the source used by all linked questions. Block either change once any linked question has a dialogue synthesis record; downstream records remain snapshots. Audio-only listening passages require a reviewed transcript before dialogue synthesis or training data generation; the current training workflow uses text, not audio.
 
 ## 5. `questions`
@@ -61,7 +66,7 @@ Changing shared passage content or audio updates the source used by all linked q
 | `id` | INTEGER | Primary key | Question ID. |
 | `section` | TEXT | NOT NULL; `Listening`, `Language Form and Meaning`, or `Reading` | Exam section. |
 | `question_type` | TEXT | NOT NULL | For example, grammar, vocabulary, or verb form. |
-| `passage_id` | INTEGER | Optional; foreign key to `passages.id` | Shared passage; null for questions without a passage. |
+| `passage_id` | INTEGER | Optional; foreign key to `passages.id` | Linked passage; required for Language Form and Meaning questions. |
 | `question` | TEXT | NOT NULL | Question text. |
 | `option_a` | TEXT | NOT NULL | Option A. |
 | `option_b` | TEXT | NOT NULL | Option B. |
@@ -69,11 +74,10 @@ Changing shared passage content or audio updates the source used by all linked q
 | `option_d` | TEXT | NOT NULL | Option D. |
 | `correct_answer` | TEXT | NOT NULL; `A`, `B`, `C`, or `D` | Correct option. |
 | `knowledge_point_id` | INTEGER | NOT NULL; foreign key to `knowledge_item.id` | Primary exam point tested by the question. |
-| `explanation` | TEXT | NOT NULL | Why the answer is correct and each distractor is wrong. |
+| `explanation` | TEXT | NOT NULL; may be empty | Optional explanation of the answer and distractors. |
+| `verified` | INTEGER | NOT NULL; `0` or `1`; default `1` | Whether the question, answer and any provided explanation have been reviewed. |
 
-Each question stores its own section and type, even when it shares a passage with other questions. A question's section must match its linked passage's section. Questions without a passage, such as grammar questions, retain their section and use a null `passage_id`.
-
-On migration, each nonempty legacy `questions.passage` value is moved into a passage record and linked to its question. Equal passage text is not automatically merged because it may represent distinct source material. Question details continue to expose the linked passage text to downstream workflows.
+Questions keep their own section and type and may share a passage only within the same section; Language Form and Meaning requires a passage link, which may point to empty content, while Listening and Reading permit no passage. Imported drafts use `verified = 0` and remain unavailable for training until reviewed; migration preserves existing passage links, moves legacy passage text into separate records without merging equal text, and exposes the linked text in question details.
 
 ## 6. `question_type`
 

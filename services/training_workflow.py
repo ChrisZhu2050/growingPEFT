@@ -210,6 +210,11 @@ def require_listening_transcript(question):
         raise HTTPException(400, "Add and review a listening transcript before generating training data.")
 
 
+def require_verified_question(question):
+    if not question["verified"]:
+        raise HTTPException(400, "Review the question, answer and explanation before generating training data.")
+
+
 def parse_json(text):
     try:
         return json.loads(text)
@@ -233,6 +238,7 @@ def generate_dialogues(request: SynthesisInput):
     results = []
     with training_db.connect() as connection:
         question = question_detail(connection, request.question_id)
+        require_verified_question(question)
         require_listening_transcript(question)
         can_select_item = request.count > 1 and request.segment_weights.get("item", 0) > 0
         if request.count > 1 and not any(
@@ -451,6 +457,7 @@ def make_base(connection, request):
         raise HTTPException(404, "Reference response not found or empty.")
     synthesis, turns = get_dialogue(connection, ref["synthesis_prompt_id"])
     question = question_detail(connection, synthesis["question_id"])
+    require_verified_question(question)
     require_listening_transcript(question)
     if ("Correct Response" in request.gold_moves) != bool(synthesis["gold_answer_required"]):
         raise HTTPException(400, "Gold moves conflict with the answer requirement.")

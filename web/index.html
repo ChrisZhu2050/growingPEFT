@@ -77,15 +77,15 @@
     }
     .train-data h1 { margin: 0 0 8px; }
     .train-data p { margin: 0; color: #59636e; }
-    .train-data-tabs, .configure-tabs {
+    .train-data-tabs, .configure-tabs, .tool-tabs {
       display: grid;
       gap: 6px;
       padding-bottom: 12px;
       border-bottom: 1px solid #d0d7de;
     }
     .train-data-tabs { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
-    .configure-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .train-data-tab, .configure-section-tab {
+    .configure-tabs, .tool-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .train-data-tab, .configure-section-tab, .tool-section-tab {
       min-height: 36px;
       border: 1px solid transparent;
       border-radius: 6px;
@@ -94,7 +94,7 @@
       white-space: nowrap;
       box-shadow: none;
     }
-    .train-data-tab[aria-selected="true"], .configure-section-tab[aria-selected="true"] {
+    .train-data-tab[aria-selected="true"], .configure-section-tab[aria-selected="true"], .tool-section-tab[aria-selected="true"] {
       border-color: #d0d7de;
       background: #eef1f4;
       font-weight: 600;
@@ -425,7 +425,12 @@
 
       <section id="tool-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="tool-tab" hidden>
         <h1>Tool</h1>
-        <section id="local-ocr-panel" class="train-data-content"></section>
+        <nav class="tool-tabs" aria-label="Tool sections" role="tablist">
+          <button id="local-ocr-tab" class="tool-section-tab" role="tab" aria-selected="true" aria-controls="local-ocr-panel" data-content="local-ocr-panel">Local OCR</button>
+          <button id="question-analysis-tab" class="tool-section-tab" role="tab" aria-selected="false" aria-controls="question-analysis-panel" data-content="question-analysis-panel">Question Analysis</button>
+        </nav>
+        <section id="local-ocr-panel" class="train-data-content" role="tabpanel" aria-labelledby="local-ocr-tab"></section>
+        <section id="question-analysis-panel" class="train-data-content" role="tabpanel" aria-labelledby="question-analysis-tab" hidden></section>
       </section>
 
       <section id="configure-panel" class="tab-panel train-data" role="tabpanel" aria-labelledby="configure-tab" hidden>
@@ -530,6 +535,7 @@
 
     setupSectionTabs(document.querySelectorAll(".train-data-tab"), document.querySelectorAll("#train-data-panel .train-data-content"));
     setupSectionTabs(document.querySelectorAll(".configure-section-tab"), document.querySelectorAll(".configure-content"));
+    setupSectionTabs(document.querySelectorAll(".tool-section-tab"), document.querySelectorAll("#tool-panel .train-data-content"));
 
     const llmConfigForm = document.querySelector("#llm-config-form");
     const configStatus = document.querySelector("#config-status");

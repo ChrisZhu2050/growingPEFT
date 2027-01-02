@@ -2,6 +2,7 @@
   const panels = {
     knowledgeItems: document.getElementById("knowledge-point-panel"),
     ocr: document.getElementById("local-ocr-panel"),
+    analysis: document.getElementById("question-analysis-panel"),
     questions: document.getElementById("question-import-panel"),
     dialogues: document.getElementById("dialogue-synthesis-panel"),
     references: document.getElementById("reference-response-panel"),
@@ -25,8 +26,8 @@
       ${field("Correct answer", select("correct_answer", ["A", "B", "C", "D"]))}
       ${field("Knowledge points", '<select name="knowledge_ids" multiple required></select>')}
       <p class="knowledge-selection-status full" aria-live="polite"></p>
-      ${field("Explanation", area("explanation", "required"), true)}
-      <label class="training-field full check-field"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and explanation.</span></label>
+      ${field("Explanation (optional)", area("explanation"), true)}
+      <label class="training-field full check-field"><span><input name="verified" type="checkbox" required> I reviewed the question, answer and any provided explanation.</span></label>
       </div><button type="button" data-action="remove-question">Remove question</button></fieldset>`;
 
   panels.knowledgeItems.innerHTML = block("Add knowledge point", `<form class="knowledge-form"><div class="training-grid">
@@ -46,10 +47,19 @@
       ${field("Recognized text", area("ocr_text"), true)}
     </div><div class="training-actions"><button type="button" data-action="ocr">Recognize locally</button>
       <span class="ocr-status" role="status" aria-live="polite"></span></div>`);
+  panels.analysis.innerHTML = block("Question analysis", `<form class="analysis-form">
+    <div class="training-grid">
+      ${field("Section", select("section", ["Listening", "Language Form and Meaning", "Reading"]))}
+      ${field("Question (include answer options and any relevant passage or transcript)", area("question", 'required maxlength="20000" rows="8"'), true)}
+    </div><div class="training-actions"><button class="primary" type="submit">Analyze question</button></div>
+    <p>Results are suggestions from the local model; review them before use.</p>
+    <div class="analysis-result" aria-live="polite"></div></form>`);
   panels.questions.innerHTML = block("Review and save questions", `<form class="question-form"><div class="training-grid">
       ${field("Section", '<select name="section" required></select>')}
       ${field("Passage", '<select name="passage_id"></select>', true)}
       ${field("Passage text", area("passage", 'rows="5"'), true)}
+      ${field("Passage difficulty (1-10)", input("passage_difficulty", 'type="number" min="1" max="10" step="1"'))}
+      ${field("Passage context", select("passage_context", ["", "practice", "mock"]))}
       <div class="passage-audio full" hidden>
         <p class="passage-audio-warning"></p>
         <div class="passage-audio-existing" hidden>
@@ -69,7 +79,9 @@
       <button type="button" data-action="reset-question">Clear form and start over</button></div>
       <p class="question-save-status" role="status" aria-live="polite"></p></form>`, "form-block") +
       block("Find question by ID", `<div class="training-grid">${field("Question ID", input("lookup_id", 'type="number" min="1"'))}</div>
-        <div class="training-actions"><button type="button" data-action="lookup">Find question</button></div>`) + listBlock;
+        <div class="training-actions"><button type="button" data-action="lookup">Find question</button></div>`) +
+      block("Find passage by ID", `<div class="training-grid">${field("Passage ID", input("passage_lookup_id", 'type="number" min="1"'))}</div>
+        <div class="training-actions"><button type="button" data-action="passage-lookup">Find passage and linked questions</button></div>`) + listBlock;
 
   panels.dialogues.innerHTML = block("Generate dialogue segments", `<form class="dialogue-form"><div class="training-grid">
     ${field("Filter section", select("filter_section", ["All", "Listening", "Language Form and Meaning", "Reading"]))}
@@ -268,7 +280,7 @@
       container.append(pagination);
     }
   }
-  function renderRows(container, rows, describe, inspect, remove, selectable = false, extra = null) {
+  function renderRows(container, rows, describe, inspect, remove, selectable = false, extra = null, related = null) {
     container.replaceChildren();
     if (!rows.length) {
       container.textContent = "No records yet.";
@@ -290,6 +302,9 @@
       summary.textContent = describe(row);
       wrapper.append(summary);
       if (inspect) wrapper.append(makeButton("View", () => inspect(row), disabled));
+      if (related && related.when(row)) {
+        wrapper.append(makeButton(related.label, () => related.inspect(row), disabled));
+      }
       if (extra) wrapper.append(makeButton("Download JSON", () => extra(row), disabled));
       if (remove) wrapper.append(makeButton("Delete", () => remove(row), disabled));
       container.append(wrapper);
@@ -396,7 +411,10 @@
   function updatePassageField(preserveText = false) {
     const passageId = questionForm.elements.passage_id.value;
     const creating = passageId === "new";
+    const grammar = questionForm.elements.section.value === "Language Form and Meaning";
     const passageInput = questionForm.elements.passage;
+    const difficultyInput = questionForm.elements.passage_difficulty;
+    const contextInput = questionForm.elements.passage_context;
     const selectedPassage = passages.find(row => String(row.id) === passageId);
     const passageField = passageInput.closest(".training-field");
     const visible = creating || Boolean(selectedPassage);
@@ -404,14 +422,22 @@
     const hasAudio = listening && (Boolean(selectedPassage?.has_audio) || passageAudioInput.files.length > 0);
     passageField.hidden = !visible;
     passageInput.disabled = !visible;
-    passageInput.required = visible && !hasAudio;
+    passageInput.required = visible && !hasAudio && !grammar;
+    for (const metadataInput of [difficultyInput, contextInput]) {
+      metadataInput.disabled = !visible;
+      metadataInput.closest(".training-field").hidden = !visible;
+    }
     passageField.querySelector("span").textContent = selectedPassage
       ? "Shared passage text (changes apply to linked questions)"
-      : "Passage text";
-    if (!preserveText) passageInput.value = selectedPassage?.content ?? "";
+      : grammar ? "Passage text (optional)" : "Passage text";
+    if (!preserveText) {
+      passageInput.value = selectedPassage?.content ?? "";
+      difficultyInput.value = selectedPassage?.difficulty ?? "";
+      contextInput.value = selectedPassage?.context ?? "";
+    }
     passageAudioArea.hidden = !listening;
     passageAudioInput.disabled = !listening;
-    passageAudioArea.querySelector(".passage-audio-warning").textContent = selectedPassage
+    passageAudioArea.querySelector(".passage-audio-warning").textContent = selectedPassage && !grammar
       ? "This passage is shared among questions. Replacing its audio affects every linked question; leave the file empty to keep the existing audio."
       : "Add a transcript, audio, or both.";
     existingAudio.hidden = !(listening && selectedPassage?.has_audio);
@@ -434,7 +460,7 @@
       {id: "new", label: "Create new passage"},
       ...passages.filter(row => row.section === section).map(row => ({
         id: String(row.id),
-        label: `Passage ${row.id} · ${(row.content || row.audio_filename || "Audio passage").replace(/\s+/g, " ").slice(0, 100)}`,
+        label: `Passage ${row.id} · ${row.amount ?? 0} question(s)${row.context ? ` · ${row.context}` : ""}${row.difficulty ? ` · difficulty ${row.difficulty}` : ""} · ${(row.content || row.audio_filename || "Empty passage").replace(/\s+/g, " ").slice(0, 100)}`,
       })),
     ];
     setOptions(passageSelect, options, row => row.id, row => row.label);
@@ -444,7 +470,7 @@
   function filterQuestions() {
     const section = dialogueForm.elements.filter_section.value;
     const point = dialogueForm.elements.filter_exam_point.value;
-    const filtered = questions.filter(x => (section === "All" || x.section === section) && (!point || x.exam_point === point));
+    const filtered = questions.filter(x => x.verified && (section === "All" || x.section === section) && (!point || x.exam_point === point));
     setOptions(dialogueForm.elements.question_id, filtered, x => x.id, x => `${x.id}: ${x.section} — ${x.question}`);
   }
   async function refreshAll() {
@@ -470,8 +496,8 @@
     filterQuestions();
     setOptions(panels.base.querySelector("form").elements.reference_response_id, references,
       x => x.id, x => `${x.id}: dialogue ${x.synthesis_prompt_id}${x.sample_id ? ` — ${x.sample_id}` : ""}`);
-    renderRows(panels.questions.querySelector(".saved-records"), questions,
-      x => `${x.id} · ${x.section} · ${x.question_type}${x.passage_id == null ? "" : ` · passage ${x.passage_id}`} · ${x.question}`,
+    renderRows(panels.questions.querySelector(".saved-records"), [...questions].sort((a, b) => a.id - b.id),
+      x => `${x.id} · ${x.section} · ${x.question_type}${x.verified ? "" : " · unreviewed"}${x.passage_id == null ? "" : ` · passage ${x.passage_id}`} · ${x.question}`,
       x => run(panels.questions, async () => {
         if (cards().length > 1 && !window.confirm("Discard the unsaved questions and edit this question?")) return;
         const data = await api(`/questions/${x.id}`);
@@ -501,7 +527,16 @@
         cardField(card, "verified").checked = false;
         showPreview(data, "Question details");
       }),
-      x => removeRecord(panels.questions, `/questions/${x.id}`));
+      x => removeRecord(panels.questions, `/questions/${x.id}`),
+      false, null,
+      {
+        when: x => x.passage_id != null,
+        label: "View passage",
+        inspect: x => run(panels.questions, async () => {
+          const passage = await api(`/passages/${x.passage_id}`);
+          showPreview(passage, `Passage ${passage.id} and linked questions`);
+        }),
+      });
     renderRows(panels.dialogues.querySelector(".saved-records"), dialogues,
       x => `${x.id} · question ${x.question_id} · ${x.segment_type} · ${x.dialogue ? "dialogue available" : "no dialogue"}`,
       x => showPreview(x), x => removeRecord(panels.dialogues, `/dialogues/${x.id}`));
@@ -595,6 +630,47 @@
     if (!/^[1-9]\d*$/.test(id)) throw new Error("Enter a valid question ID.");
     showPreview(await api(`/questions/${id}`), "Question details");
   }));
+  panels.questions.querySelector('[data-action="passage-lookup"]').addEventListener("click", () => run(panels.questions, async () => {
+    const id = panels.questions.querySelector('[name="passage_lookup_id"]').value;
+    if (!/^[1-9]\d*$/.test(id)) throw new Error("Enter a valid passage ID.");
+    const passage = await api(`/passages/${id}`);
+    showPreview(passage, `Passage ${passage.id} and linked questions`);
+  }));
+  const analysisForm = panels.analysis.querySelector(".analysis-form");
+  const analysisResult = analysisForm.querySelector(".analysis-result");
+  for (const name of ["section", "question"]) {
+    analysisForm.elements[name].addEventListener("input", () => analysisResult.replaceChildren());
+  }
+  analysisForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const section = analysisForm.elements.section.value;
+    const question = analysisForm.elements.question.value;
+    analysisResult.textContent = "Analyzing with the local model...";
+    run(panels.analysis, async () => {
+      let data;
+      try {
+        data = await api("/question-analysis", jsonOptions("POST", {section, question}));
+      } catch (error) {
+        analysisResult.replaceChildren();
+        throw error;
+      }
+      if (section !== analysisForm.elements.section.value || question !== analysisForm.elements.question.value) {
+        analysisResult.textContent = "The input changed during analysis. Please analyze it again.";
+        return;
+      }
+      const type = document.createElement("p");
+      type.textContent = `Question type: ${data.question_type.type} (ID ${data.question_type.id})`;
+      const points = document.createElement("p");
+      points.textContent = data.knowledge_points.length
+        ? `Knowledge points: ${data.knowledge_points.map(point => `${point.name} (ID ${point.id})`).join(", ")}`
+        : "Knowledge points: none clearly identified.";
+      const answer = document.createElement("p");
+      answer.textContent = data.correct_answer === null
+        ? "Correct answer: cannot be determined from the provided information."
+        : `Correct answer: ${data.correct_answer}`;
+      analysisResult.replaceChildren(type, points, answer);
+    });
+  });
   const knowledgeForm = panels.knowledgeItems.querySelector("form");
   knowledgeForm.addEventListener("submit", event => {
     event.preventDefault();
@@ -675,11 +751,14 @@
         passage_id: selectedPassage && selectedPassage !== "new" ? Number(selectedPassage) : null,
         passage: !selectedPassage || (currentPassage && passageText === (currentPassage.content ?? ""))
           ? null : passageText,
+        difficulty: form.elements.passage_difficulty.value
+          ? Number(form.elements.passage_difficulty.value) : null,
+        context: form.elements.passage_context.value || null,
       };
       const audioFile = passageAudioInput.files[0];
       const audioError = passageAudioError(audioFile);
       if (audioError) throw new Error(audioError);
-      if (selectedPassage && !passageText.trim() &&
+      if (selectedPassage && data.section !== "Language Form and Meaning" && !passageText.trim() &&
           !(data.section === "Listening" && (audioFile || currentPassage?.has_audio))) {
         throw new Error("Enter passage text or select listening audio.");
       }
